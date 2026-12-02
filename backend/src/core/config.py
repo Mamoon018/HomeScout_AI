@@ -14,6 +14,7 @@ class Settings(BaseSettings):
         env_file=_BACKEND_ROOT / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     supabase_url: str = Field(validation_alias="SUPABASE_URL")
