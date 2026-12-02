@@ -229,6 +229,23 @@ cd frontend && npm run test:run
 
 > Detailed backend setup (local HTTPS, environment reference) is in [`backend/README.md`](backend/README.md).
 
+## Free deployment
+
+Cloudflare Workers Free serves `frontend/dist` and forwards `/api/*`, `/auth/refresh`, and `/health` to the FastAPI service on Render Free. The browser uses the Worker hostname for frontend and API requests so session cookies work on the same origin.
+
+Create a Render Blueprint from `render.yaml` and supply the backend settings through Render. Use `backend/.env.example` to identify additional settings and apply the repo's Supabase migrations to the target database. Configure a valid key for each enabled LLM provider. For an OpenAI-only deployment, set `LLM_PROVIDER_ORDER=openai` and leave `GROQ_API_KEY` empty.
+
+Set the Supabase public settings in `frontend/.env.production.local` and match `VITE_CAPTCHA_ENABLED` to the backend's `CAPTCHA_ENABLED`. The current Render HTTPS origin is configured as `BACKEND_ORIGIN` in `wrangler.jsonc`. From the repo root, build the frontend and deploy the Worker.
+
+```bash
+npm --prefix frontend ci
+npm --prefix frontend run build
+npx wrangler login
+npx wrangler deploy
+```
+
+Check `/health` on the Worker URL for `{"status":"ok"}`, then verify sign-in and a Deep Search run. Render Free sleeps after 15 minutes without incoming traffic, so the first API request can be slow and in-progress background jobs can be interrupted.
+
 ## License
 
 See [`LICENSE`](LICENSE).

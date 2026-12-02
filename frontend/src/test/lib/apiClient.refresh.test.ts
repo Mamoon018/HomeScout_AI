@@ -20,35 +20,23 @@ describe('apiClient refresh deduplication', () => {
 
       if (url === '/auth/refresh' && method === 'POST') {
         refreshCalls += 1
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ message: 'Session refreshed' }),
-        })
+        return Promise.resolve(Response.json({ message: 'Session refreshed' }))
       }
 
       if (url === '/api/user_welcome' && method === 'GET') {
         welcomeCalls += 1
         if (welcomeCalls === 1) {
-          return Promise.resolve({
-            ok: false,
-            status: 401,
-            json: async () => ({
+          return Promise.resolve(Response.json({
               error: 'Not authenticated',
               code: 'token_expired',
-            }),
-          })
+            }, { status: 401 }))
         }
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ message: 'Welcome Demo User!' }),
-        })
+        return Promise.resolve(Response.json({ message: 'Welcome Demo User!' }))
       }
 
       return Promise.reject(new Error(`Unexpected fetch: ${url} ${method}`))
     })
-    globalThis.fetch = fetchMock as typeof fetch
+    globalThis.fetch = fetchMock
 
     const results = await Promise.all([
       getUserWelcome(),
@@ -67,23 +55,19 @@ describe('apiClient refresh deduplication', () => {
   it('shares one refresh promise across concurrent ensureRefreshed calls', async () => {
     let refreshCalls = 0
 
-    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const url = String(input)
       if (url === '/auth/refresh') {
         refreshCalls += 1
-        return new Promise((resolve) => {
+        return new Promise<Response>((resolve) => {
           setTimeout(() => {
-            resolve({
-              ok: true,
-              status: 200,
-              json: async () => ({ message: 'Session refreshed' }),
-            })
+            resolve(Response.json({ message: 'Session refreshed' }))
           }, 50)
         })
       }
       return Promise.reject(new Error(`Unexpected fetch: ${url}`))
     })
-    globalThis.fetch = fetchMock as typeof fetch
+    globalThis.fetch = fetchMock
 
     const [first, second] = await Promise.all([ensureRefreshed(), ensureRefreshed()])
 
@@ -100,37 +84,25 @@ describe('apiClient refresh deduplication', () => {
       const method = init?.method ?? 'GET'
 
       if (url === '/auth/refresh' && method === 'POST') {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ message: 'Session refreshed' }),
-        })
+        return Promise.resolve(Response.json({ message: 'Session refreshed' }))
       }
 
       if (url === '/api/user_welcome') {
         welcomeCalls += 1
         if (welcomeCalls === 1) {
-          return Promise.resolve({
-            ok: false,
-            status: 401,
-            json: async () => ({
+          return Promise.resolve(Response.json({
               error: 'Not authenticated',
               code: 'token_expired',
-            }),
-          })
+            }, { status: 401 }))
         }
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ message: 'Welcome Demo User!' }),
-        })
+        return Promise.resolve(Response.json({ message: 'Welcome Demo User!' }))
       }
 
       return Promise.reject(new Error(`Unexpected fetch: ${url}`))
     })
-    globalThis.fetch = fetchMock as typeof fetch
+    globalThis.fetch = fetchMock
 
-    const result = await apiFetch('/api/user_welcome', { method: 'GET' })
+    const result = await apiFetch<{ message: string }>('/api/user_welcome', { method: 'GET' })
 
     expect(welcomeCalls).toBe(2)
     expect(result.ok).toBe(true)
@@ -147,44 +119,28 @@ describe('apiClient refresh deduplication', () => {
 
       if (url === '/auth/refresh' && method === 'POST') {
         refreshCalls += 1
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ message: 'Session refreshed' }),
-        })
+        return Promise.resolve(Response.json({ message: 'Session refreshed' }))
       }
 
       if (url === '/api/user_welcome' && method === 'GET') {
         welcomeCalls += 1
         if (welcomeCalls === 1) {
-          return Promise.resolve({
-            ok: false,
-            status: 401,
-            json: async () => ({
+          return Promise.resolve(Response.json({
               error: 'Not authenticated',
               code: 'token_expired',
-            }),
-          })
+            }, { status: 401 }))
         }
         if (welcomeCalls === 2) {
-          return Promise.resolve({
-            ok: false,
-            status: 401,
-            json: async () => ({ error: 'Not authenticated' }),
-          })
+          return Promise.resolve(Response.json({ error: 'Not authenticated' }, { status: 401 }))
         }
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ message: 'Welcome Demo User!' }),
-        })
+        return Promise.resolve(Response.json({ message: 'Welcome Demo User!' }))
       }
 
       return Promise.reject(new Error(`Unexpected fetch: ${url} ${method}`))
     })
-    globalThis.fetch = fetchMock as typeof fetch
+    globalThis.fetch = fetchMock
 
-    const result = await apiFetch('/api/user_welcome', { method: 'GET' })
+    const result = await apiFetch<{ message: string }>('/api/user_welcome', { method: 'GET' })
 
     expect(refreshCalls).toBe(1)
     expect(welcomeCalls).toBe(3)
