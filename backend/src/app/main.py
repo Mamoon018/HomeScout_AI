@@ -11,6 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from src.app.api.routes.amenity_search import router as amenity_search_router
+from src.app.api.routes.apartment_search_sites import router as apartment_search_router
 from src.app.api.routes.auth import router as auth_router
 from src.app.api.routes.health_check import router as health_check_router
 from src.app.api.routes.specific_metric_resolution import (
@@ -29,6 +30,9 @@ from src.clients.supabase import create_supabase_client, create_supabase_db_clie
 from src.core.config import get_settings
 from src.core.logging import DEEP_SEARCH_LOGGER_NAME, configure_logging
 from src.services.auth.access_token import create_access_token_verifier
+from src.services.apartment_search_sites.task_store import ApartmentTaskStore
+from src.services.apartment_search_sites.task_coordinator import ApartmentSearchCoordinator
+from src.services.apartment_search_sites.analysis_simulator import simulate_analysis
 from src.services.deep_search.amenity_search import GLOBAL_PLACES_CONCURRENCY
 from src.services.deep_search.r1_run_coordinator import create_r1_run_coordinator
 from src.services.deep_search.r1_run_store import R1RunStore
@@ -63,6 +67,8 @@ async def lifespan(app: FastAPI):
     routes_client = None
     r2_coordinator: R2RunCoordinator | None = None
     r3_coordinator: R3RunCoordinator | None = None
+    apartment_coordinator: ApartmentSearchCoordinator | None = None
+    app.state.apartment_search_coordinator = None
     app.state.r1_run_coordinator = None
     app.state.r2_run_coordinator = None
     app.state.r2_tasks = None
@@ -72,6 +78,11 @@ async def lifespan(app: FastAPI):
         llm_caller = create_structured_llm_caller(settings)
         interpretation = create_requirement_interpretation(settings, llm_caller=llm_caller)
         db_client = await create_supabase_db_client(settings)
+        apartment_coordinator = ApartmentSearchCoordinator(
+            ApartmentTaskStore(db_client),
+            analyze=simulate_analysis if settings.apartment_search_simulator_enabled else None,
+        )
+        app.state.apartment_search_coordinator = apartment_coordinator
         r1_store = R1RunStore(db_client)
         app.state.r1_run_coordinator = create_r1_run_coordinator(
             interpretation,
@@ -131,7 +142,7 @@ async def lifespan(app: FastAPI):
         await asyncio.gather(
             *(
                 coordinator.shutdown()
-                for coordinator in (r2_coordinator, r3_coordinator)
+                for coordinator in (r2_coordinator, r3_coordinator, apartment_coordinator)
                 if coordinator is not None
             )
         )
@@ -147,6 +158,7 @@ async def lifespan(app: FastAPI):
 
 # Swagger groups endpoints by tag, in the order listed here.
 OPENAPI_TAGS = [
+    {"name": "Apartment Search", "description": "Task lifecycle, extension progress, and persisted results."},
     {"name": "Health", "description": "Service liveness check."},
     {"name": "Auth", "description": "Login and token refresh."},
     {"name": "User", "description": "Endpoints for the signed-in user."},
@@ -170,6 +182,7 @@ app = FastAPI(title="HomeScout Auth", lifespan=lifespan, openapi_tags=OPENAPI_TA
 app.middleware("http")(log_requests)
 app.include_router(health_check_router, tags=["Health"])
 app.include_router(auth_router, tags=["Auth"])
+app.include_router(apartment_search_router, tags=["Apartment Search"])
 app.include_router(welcome_router, tags=["User"])
 app.include_router(
     requirement_interpretation_router, tags=["Requirement Interpretation (R1)"]

@@ -18,6 +18,9 @@ class Settings(BaseSettings):
 
     supabase_url: str = Field(validation_alias="SUPABASE_URL")
     supabase_publishable_key: str = Field(validation_alias="SUPABASE_PUBLISHABLE_KEY")
+    apartment_search_simulator_enabled: bool = Field(
+        default=False, validation_alias="APARTMENT_SEARCH_SIMULATOR_ENABLED",
+    )
     supabase_jwt_audience: str = Field(
         default="authenticated",
         validation_alias="SUPABASE_JWT_AUDIENCE",
