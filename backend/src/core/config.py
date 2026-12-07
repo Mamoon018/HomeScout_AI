@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -20,6 +21,10 @@ class Settings(BaseSettings):
     supabase_publishable_key: str = Field(validation_alias="SUPABASE_PUBLISHABLE_KEY")
     apartment_search_simulator_enabled: bool = Field(
         default=False, validation_alias="APARTMENT_SEARCH_SIMULATOR_ENABLED",
+    )
+    apartment_search_fake_enabled: bool = Field(default=False, validation_alias="APARTMENT_SEARCH_FAKE_ENABLED")
+    apartment_search_fake_scenario: Literal["happy", "waiting", "failed", "stalled"] = Field(
+        default="happy", validation_alias="APARTMENT_SEARCH_FAKE_SCENARIO",
     )
     supabase_jwt_audience: str = Field(
         default="authenticated",

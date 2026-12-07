@@ -149,6 +149,8 @@ Frontend will be polling on the backend to check if the results are ready or not
 
 # Apartment Search Feature: Distinct Responsibilities
 
+Current frontend increment: [Task Initiation and Display implementation](Task_Initiation_Display_Implementation_Plan.md), governed by [the finalized C1–C7 spec](Task_Initiation_Progress_Cancellation_Frontend_Spec.md), implements initiation, cancellation, and observed-stage progress. It stops at **Search completed**. The result presentation described below remains future scope. The explicit development fake preserves existing production lifecycle/storage behavior.
+
 **Independence test used:** a responsibility is distinct when it has its own input and output, works on source data that is not useful as input to the others, and needs no other component to produce its response. Components may still interact. They just do not depend on each other for their internal processing.
 
 ---
@@ -244,3 +246,235 @@ It manages state and does not process listings or screens.
 
 **Process flow part:**
 The handoff when the loop ends and analysis begins, and the status check and result retrieval in "Backend <> Frontend."
+
+
+
+
+
+
+# 1. TASK LIFECYCLE & STATUS DELIVERY (BACKEND TASK MANAGEMENT)
+
+## What Problem does it solve for the user?
+
+Tracking of the deliver status & task lifecycle is important to inform the user about the current status of the apartment search request, to protect user request upon any disconnect of connection with frontend.
+
+## What are the user journey scenarios of the component to show functional requirements:
+
+- Scenario-A: Task Creation
+- Scenario-B: Status updates & Lifecycle
+- Scenario-C: Status delivery
+
+---
+
+# TASK MANAGEMENT & TASK LIFECYCLE
+## UX FLOW AND EDGE CASES (MVP)
+
+---
+
+## UX FLOW (HAPPY PATH)
+
+**Stage: Task creation**
+Clicks Start. The browser asks for notification permission on this click. The screen shows "Search started" and polling begins.
+
+**Stage: Status updates and lifecycle**
+The screen shows collecting, then analyzing. If a login is needed, it shows waiting_for_user with a sign-in prompt, and the seeker signs in on the site in their own browser.
+
+**Stage: Status delivery**
+On completed, the frontend raises a notification, fetches results once, and renders them.
+
+---
+
+## EDGE CASES AND DECISIONS
+
+### TASK CREATION
+
+**Situation:** Trigger while a task is active (FR1)
+**Decision:** New trigger is rejected, and show "A search is already running" with a Cancel option.
+
+**Situation:** Double-click (FR2)
+**Decision:** Upon the first click the active task is what will be shared with user and no new task will be created for second click.
+
+**Situation:** Trigger request times out, but the backend created the task
+**Decision:** Retry with the same key, so no duplicate is created.
+
+**Situation:** Cancel, then Start immediately (FR3)
+**Decision:** Set cancelled instantly, so a new task is allowed at once. The old extension is told to stop on its next request, and its late writes are rejected (NFR1).
+
+**Situation:** Cancel during analyzing
+**Decision:** Mark cancelled and discard the results. Do not let analysis finish silently.
+
+### STATUS UPDATES AND LIFECYCLE
+
+**Situation:** Login needed, but the payload has no source field
+**Decision:** Put the source name in stage (e.g. "Sign in to Site X"). stage is free text, so no new field is needed.
+
+**Situation:** Seeker never signs in
+**Decision:** FR6 only checks collecting, so the task would wait forever. Add a timeout of about 10 minutes, then mark it stalled.
+
+**Situation:** Browser or extension closed mid-collection
+**Decision:** Evaluated at poll time: stalled after 2 minutes.
+
+**Situation:** Backend crashes during analyzing
+**Decision:** FR6 does not cover analyzing. Extend the same check to it, with a longer window of about 5 minutes.
+
+### STATUS DELIVERY
+
+**Situation:** Refresh mid-task
+**Decision:** Needs a "get my latest task" call. It is not in your FRs
+
+**Situation:** Task completes while the tab is closed
+**Decision:** FR9 cannot fire. The seeker sees completed on the next visit, through the same call.
+
+**Situation:** Poll fails, or the session expires (NFR5, NFR7)
+**Decision:** A network failure shows "reconnecting". A 401 shows "sign in again". Neither shows as a failed task. After it recovers, user is shown the latest task.
+
+**Situation:** completed, but the results call fails
+**Decision:** Show "Results couldn't load, retry". The state stays completed.
+
+**Situation:** Notification permission denied
+**Decision:** Fall back to an in-page banner.
+
+---
+
+# TASK MANAGEMENT & TASK LIFECYCLE
+## Functional & Non Functional Requirements (MVP)
+
+---
+
+## FUNCTIONAL REQUIREMENTS
+
+### Task creation and control (Task Management)
+
+- **FR1.** One active task per seeker. A new trigger is rejected while one is active.
+- **FR2.** The trigger is idempotent, so a double-click does not create two tasks.
+- **FR3.** The seeker can cancel a running task and start a new one. The extension must stop when the task is cancelled.
+
+### State and lifecycle (Task Lifecycle)
+
+- **FR4.** The task moves through these states:
+  `created -> collecting -> waiting_for_user -> analyzing -> completed | failed | stalled | cancelled`
+- **FR5.** waiting_for_user is a separate state, so a task blocked on a login does not look stalled.
+- **FR6.** Stall detection: every extension request updates last_seen. If the state is collecting and last_seen is older than 2 minutes, the task is marked stalled. The check runs at poll time.
+
+### Status delivery
+
+- **FR7.** The status call returns only state, stage and updated_at.
+- **FR8.** The results call is separate and is used once, when the state is completed.
+- **FR9.** The frontend raises a browser notification when the state changes to completed.
+
+---
+
+## NON-FUNCTIONAL REQUIREMENTS
+
+- **NFR1.** Single source of truth. State lives in one place, and only Task Management updates it.
+- **NFR2.** Durability. State survives refresh and disconnects.
+- **NFR3.** Ordering. The frontend ignores any response older than what it already shows, using updated_at. Terminal states never revert.
+- **NFR4.** Lightweight status. The status payload stays small because it is polled every few seconds.
+- **NFR5.** Failure separation. A failed poll request is shown as "reconnecting" and never as a failed task. The frontend retries with backoff, and the task is unaffected.
+- **NFR6.** Adaptive polling. The interval is about 3 seconds while running and about 10 seconds while waiting for the user. Polling stops at a terminal state.
+- **NFR7.** Authentication. Every call is tied to the authenticated seeker.
+- **NFR8.** Simplicity. There is no background job for the MVP. Stall is evaluated at poll time.
+- **NFR9.** the one-active rule is enforced atomically in the database, not by check-then-insert in code. Also, a stuck task must not lock the seeker out, so "active" must exclude stalled, completed, failed and cancelled.
+- **FR10.** the seeker can fetch their latest task
+
+
+---
+---
+
+# Task Initiation & Results Display Frontend
+---
+
+## Problem It Solves
+
+It gives the user an interface, in the form of a webpage, to trigger the task, cancel it, receive updates about it, and view the final results.
+
+The webpage acts as the trigger point for the task by initializing the browser extension. It then polls the backend to get updates and results, or to communicate cancellation of the task if the user cancels.
+
+---
+
+## Scenarios of User Journeys (UX Flows)
+
+| Flow | Name | Description |
+|------|------|-------------|
+| **Flow-A** | Start the search | The user starts the hunt by clicking "Start Search", which triggers the browser extension. Upon receiving the request, the extension prepares the API request for the backend endpoint, which accepts the user request with the required params, creates the task, and returns a confirmation of task initialization with the task ID. |
+| **Flow-B** | Cancel the task | The user cancels the task right after initializing it. The cancellation is made from the frontend, which calls the backend cancel endpoint directly with the required params. The cancel endpoint updates the state of the task. Because the task is no longer active, frontend polling also receives the state representing cancellation, so the frontend simply shows the user that the task has been cancelled with an appropriate message. |
+| **Flow-C** | Track progress | After the task is created and the browser extension is working on it, polling retrieves the state and stage information. The user sees the current stage of the task as part of the polling response, which gives them an idea of what is currently being worked on. The user waits for the final results while watching the updates the frontend shows. |
+
+---
+
+## Functional Requirements
+
+### Flow-A: Start the Search
+
+- **FR-1:** The user should be able to trigger the task with one click.
+- **FR-2:** The system must not allow the user to trigger more than one task.
+- **FR-3:** The webpage must send the initiation request to the browser extension. The extension must prepare and submit the required parameters to the backend task-creation endpoint. Missing or invalid required parameters must prevent task creation and produce an understandable error.
+- **FR-4:** After the backend has saved the task, it must return its task ID and initial state. The extension must relay that response to the webpage. This is the only time the browser extension acts as an intermediary between the backend and the frontend.
+  - The webpage must show confirmation only after receiving a valid task ID, retain that ID for subsequent task requests, and begin polling for status.
+  - The message should distinguish "Search request accepted" from actual collection progress.
+- **FR-5:** If the extension is unavailable or does not respond, the webpage must explain that the extension could not be reached and provide an actionable next step (retry). It must not show successful initiation.
+- **FR-6:** If the initiation is explicitly rejected by the backend and the browser extension receives the message about it, the message should be in understandable language and passed on to the webpage, so the webpage can show it to the user with an appropriate message and next action.
+
+### Flow-B: Cancel the Task
+
+- **FR-1:** The frontend should directly call the cancel endpoint to end the task.
+- **FR-2:** The Cancel button should only appear after the "Start search…" state starts appearing.
+- **FR-3:** The cancel endpoint should check the current status of the task.
+  - If the task is active, the endpoint should try to cancel it.
+  - Otherwise, the endpoint should respond "Task already ended", which is shown to the user in an appropriate way.
+- **FR-4:** The user should not be able to click Cancel more than once after the cancel request has been initiated.
+  - Once the Cancel button is clicked and the endpoint has been called, the button should no longer be available.
+  - After the request is cancelled, the user should be brought back to the normal page view with the "Start Search" button on it.
+
+### Flow-C: Track Progress
+
+- **FR-1:** After the task has been created, and the frontend has received and stored the credentials needed to request the state and stage of the task for the authenticated user, it should start polling to get:
+  - the **state** (shown as an appropriate message that the task is running), and
+  - the **stage** (shown as an appropriate message for the stage being worked on),
+
+  so the user sees current progress and stage.
+- **FR-2:** The page should show the stages in vertical order. As the stage changes, the previously shown stage is marked "Completed", and a line connects to the next stage, which is shown as in progress with an appropriate message.
+- **FR-3:** For every stage, there can be 3–4 messages that are reused in random order while that stage is in progress. These messages are rotated on the frontend until the stage changes and is completed, and the same applies to the next stage.
+  - *Example:* if the stage is "login required from user", the messages could be "waiting for user response", "checking if user has responded", "checking login page activity", etc.
+- **FR-4:** The user will always get stage updates after polling starts, because only then does the frontend have state and stage information.
+
+---
+
+## Non-Functional Requirements
+
+### Flow-A: Start the Search
+
+- **NFR-1:** The Start Search button must become unavailable immediately after the request to the browser extension is initiated from the frontend.
+- **NFR-2:** When the user cancels the task, the frontend must immediately communicate the cancellation to the backend directly.
+- **NFR-3:** The pending indicator and disabled button must appear within **200 ms** of activation under normal supported-browser conditions. Initiation must have a finite response timeout so the page cannot remain indefinitely on "Starting search…".
+- **NFR-4:** A successful creation response must only be returned after the task and its association with the user have been persisted. Losing the webpage connection must not erase an accepted task.
+- **NFR-5:** The search requirements used to create the task must match those submitted for that initiation. The returned task ID must remain associated with that same request throughout the extension-to-webpage handoff.
+
+### Flow-B: Cancel the Task
+
+- **NFR-1:** After the user clicks Cancel, the frontend must show "Cancelling…" and disable the button immediately, without waiting for the endpoint response.
+- **NFR-2:** The frontend must show "Task cancelled" and restore the normal Start Search view only after an authoritative backend response confirms cancellation.
+  - That confirmation may come from the cancel response or from polling.
+  - Sending the request alone is insufficient.
+- **NFR-3:** Once cancellation is confirmed, a delayed response from an earlier poll must not return the interface to an active state. Responses for the cancelled task must also not overwrite the display of a subsequently started task.
+- **NFR-4:** The cancel request must have a finite timeout. If it times out or fails because of connectivity, the frontend must:
+  - explain that cancellation could not be confirmed,
+  - continue checking status, and
+  - allow retry if the task remains active.
+
+  A failed request must not be presented as successful cancellation or task failure.
+- **NFR-5:** Repeated cancellation requests for the same task must have a consistent outcome and cause no additional side effects. An already-cancelled task should remain cancelled. Disabling the button alone cannot guarantee this, because requests may be retried.
+- **NFR-6:** Cancellation must be restricted to the authenticated user's own task. An unauthorized or rejected cancellation must not cause the frontend to display the task as cancelled.
+
+### Flow-C: Track Progress
+
+- **NFR-1:** Make the first status request immediately after receiving the confirmed task ID and required authentication context. While the task remains active, poll every **10 seconds** when the page is visible and connectivity is available.
+- **NFR-2:** Polling should start only after the backend's authoritative confirmation (relayed via the browser extension) that the task has been created, and after the extension passes the credentials required to make authenticated polling requests to the backend.
+- **NFR-3:** Frontend-generated progress messages should keep rotating every **5 seconds**.
+- **NFR-4:** The webpage should store the authentication credentials, once received from the browser extension, so it can reuse them for succeeding polling requests. It should do this in a reliable manner.
+- **NFR-5:** Each polling request must have a finite timeout. The frontend must not start another status request while the previous one is pending, preventing requests from accumulating when the backend responds slowly.
+- **NFR-6:** Backend responses must determine task state and stage. Rotating frontend messages must not imply actions, progress, or completion that the backend has not reported.
+- **NFR-7:** Repeated responses for the same stage must not add duplicate timeline entries or restart message rotation. Older responses must not overwrite newer progress, and responses belonging to a previous task must not affect the current task.
+- **NFR-8:** A failed or timed-out poll must preserve the last known progress and show that updates are temporarily unavailable. It must not mark the task failed or its current stage completed. Polling should resume automatically when requests succeed.
+- **NFR-9:** Stop polling and rotating progress messages when the task reaches a terminal state or the user leaves the page. Clean up existing timers before starting tracking for another task.
+- **NFR-10:** Message rotation must not move keyboard focus or repeatedly interrupt screen-reader users. Stage status must be understandable through text, rather than through color or animation alone.

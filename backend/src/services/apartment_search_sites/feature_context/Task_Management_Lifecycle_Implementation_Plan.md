@@ -2,6 +2,8 @@
 
 Status: proposed build plan. Creating this document does not authorize or execute application implementation.
 
+Frontend follow-on: [Task Initiation and Display implementation](Task_Initiation_Display_Implementation_Plan.md) reuses the existing lifecycle routes, schemas, authentication, and coordinator dependency. Its explicit `APARTMENT_SEARCH_FAKE_ENABLED` mode selects process-local records and does not replace the default persisted coordinator. This differs from `APARTMENT_SEARCH_SIMULATOR_ENABLED`, which supplies simulated analysis to real persistence. Result retrieval and real extension execution are not part of that frontend increment.
+
 ## Scope and ownership
 
 Use `ApartmentSearchCoordinator` to manage each apartment-search task throughout its lifecycle, following the existing R1/R2/R3 coordinator and asynchronous store pattern.

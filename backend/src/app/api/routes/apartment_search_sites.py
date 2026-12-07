@@ -7,16 +7,15 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from src.app.api.controllers import apartment_search_sites as controllers
-from src.app.api.dependencies.apartment_search_sites import get_apartment_search_coordinator
+from src.app.api.dependencies.apartment_search_sites import ApartmentTaskService, get_apartment_search_coordinator
 from src.app.api.dependencies.auth import get_authenticated_user
 from src.schemas.apartment_search_sites import (
     ExtensionDirective, ExtensionEvent, StartTaskRequest, TaskError, TaskReference, TaskResults, TaskStatus,
 )
 from src.schemas.authenticated_user import AuthenticatedUser
-from src.services.apartment_search_sites.task_coordinator import ApartmentSearchCoordinator
 
 User = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
-Coordinator = Annotated[ApartmentSearchCoordinator, Depends(get_apartment_search_coordinator)]
+Coordinator = Annotated[ApartmentTaskService, Depends(get_apartment_search_coordinator)]
 router = APIRouter(prefix="/api/apartment-search/tasks", dependencies=[Depends(get_authenticated_user)], responses={
     401: {"description": "Sign in again; task state is unaffected."},
     404: {"model": TaskError, "description": "Missing or unowned task."},

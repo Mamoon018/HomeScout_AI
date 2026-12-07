@@ -78,11 +78,12 @@ async def lifespan(app: FastAPI):
         llm_caller = create_structured_llm_caller(settings)
         interpretation = create_requirement_interpretation(settings, llm_caller=llm_caller)
         db_client = await create_supabase_db_client(settings)
-        apartment_coordinator = ApartmentSearchCoordinator(
-            ApartmentTaskStore(db_client),
-            analyze=simulate_analysis if settings.apartment_search_simulator_enabled else None,
-        )
-        app.state.apartment_search_coordinator = apartment_coordinator
+        if not settings.apartment_search_fake_enabled:
+            apartment_coordinator = ApartmentSearchCoordinator(
+                ApartmentTaskStore(db_client),
+                analyze=simulate_analysis if settings.apartment_search_simulator_enabled else None,
+            )
+            app.state.apartment_search_coordinator = apartment_coordinator
         r1_store = R1RunStore(db_client)
         app.state.r1_run_coordinator = create_r1_run_coordinator(
             interpretation,
@@ -132,6 +133,10 @@ async def lifespan(app: FastAPI):
                 }
             )
         )
+    if settings.apartment_search_fake_enabled:
+        from src.services.apartment_search_sites.fake_task_service import FakeApartmentTaskService
+
+        app.state.apartment_search_coordinator = FakeApartmentTaskService(scenario=settings.apartment_search_fake_scenario)
     try:
         yield
     finally:
