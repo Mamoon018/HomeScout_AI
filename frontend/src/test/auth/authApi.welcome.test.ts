@@ -6,6 +6,7 @@ describe('authApi.getUserWelcome', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch
+    vi.unstubAllGlobals()
     resetRefreshStateForTests()
     resetWelcomeStateForTests()
   })
@@ -70,7 +71,7 @@ describe('authApi.getUserWelcome', () => {
 
       return Promise.reject(new Error(`Unexpected fetch: ${url} ${method}`))
     })
-    globalThis.fetch = fetchMock as typeof fetch
+    vi.stubGlobal('fetch', fetchMock)
 
     const result = await getUserWelcome()
 
@@ -99,7 +100,7 @@ describe('authApi.getUserWelcome', () => {
 
       return Promise.reject(new Error(`Unexpected fetch: ${url} ${method}`))
     })
-    globalThis.fetch = fetchMock as typeof fetch
+    vi.stubGlobal('fetch', fetchMock)
 
     const results = await Promise.all([
       getUserWelcome(),
@@ -136,7 +137,7 @@ describe('authApi.getUserWelcome', () => {
 
       return Promise.reject(new Error(`Unexpected fetch: ${url} ${method}`))
     })
-    globalThis.fetch = fetchMock as typeof fetch
+    vi.stubGlobal('fetch', fetchMock)
 
     const result = await getUserWelcome()
 

@@ -14,3 +14,6 @@ services:
     environment:
       # File-change events don't reach the container from Windows folders, so poll instead
       WATCHFILES_FORCE_POLLING: "true"
+      # Local apartment UI testing uses dummy progression with normal account authentication.
+      APARTMENT_SEARCH_FAKE_ENABLED: "true"
+      APARTMENT_SEARCH_FAKE_SCENARIO: "happy"

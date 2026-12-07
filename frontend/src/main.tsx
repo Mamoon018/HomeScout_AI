@@ -2,7 +2,8 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MockBadge } from '@/components/mock-badge'
 import { Toaster } from '@/components/ui/sonner'
-import { isMockMode, resetOnModeChange } from '@/lib/mockMode'
+import { isApartmentDemo, isMockMode, resetOnModeChange } from '@/lib/mockMode'
+import type { ApartmentSearchPageProps } from '@/pages/ApartmentSearchPage'
 import { AppRoutes } from '@/routes/AppRoutes'
 import './index.css'
 
@@ -16,6 +17,12 @@ async function start() {
   resetOnModeChange(mockOn)
 
   let scenario: string | null = null
+  let apartmentSearch: ApartmentSearchPageProps = {}
+  if (import.meta.env.DEV && isApartmentDemo()) {
+    const { apartmentSearchAdapter, preparedApartmentInput } = await import('@/mocks/apartmentSearchAdapter')
+    apartmentSearch = { adapter: apartmentSearchAdapter, input: preparedApartmentInput }
+    scenario = 'Apartment search · development HTTP demo'
+  }
   if (import.meta.env.DEV && mockOn) {
     const { startMockMode } = await import('@/mocks')
     scenario = startMockMode(window.location.search)
@@ -23,7 +30,7 @@ async function start() {
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <AppRoutes />
+      <AppRoutes apartmentSearch={apartmentSearch} />
       <Toaster />
       {scenario && <MockBadge scenario={scenario} />}
     </StrictMode>,

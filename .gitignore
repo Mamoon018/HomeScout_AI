@@ -5,6 +5,7 @@ node_modules
 dist
 backend/certs/
 .playwright-mcp/
+.tmp/apartment-search-tools/
 
 # Local AI-tool folders (kept on disk, not shared)
 .agents/
