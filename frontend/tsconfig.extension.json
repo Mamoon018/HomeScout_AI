@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": { "types": ["chrome", "node"], "strict": true },
+  "include": ["../browser-extension/src", "src/features/apartment-search/types/task.ts", "src/features/apartment-search/types/extensionProtocol.ts", "src/features/apartment-search/api/taskOutcomes.ts"]
+}

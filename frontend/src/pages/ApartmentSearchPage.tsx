@@ -11,11 +11,11 @@ import type { ExtensionInitiationAdapter, TaskInputSnapshot } from '@/features/a
 import { useUnauthenticatedRedirect } from '@/features/auth/hooks/useUnauthenticatedRedirect'
 import { useDocumentClasses } from '@/lib/useDocumentClasses'
 
-export type ApartmentSearchPageProps = { adapter?: ExtensionInitiationAdapter; input?: TaskInputSnapshot }
+export type ApartmentSearchPageProps = { adapter?: ExtensionInitiationAdapter; input?: TaskInputSnapshot; sampleInput?: boolean }
 const THEME = ['theme-olive']
 
 /** Prepared input arrives from composition; this screen owns no gathering workflow. */
-export function ApartmentSearchPage({ adapter, input }: ApartmentSearchPageProps) {
+export function ApartmentSearchPage({ adapter, input, sampleInput }: ApartmentSearchPageProps) {
   useDocumentClasses(THEME)
   useEffect(() => {
     const previous = document.title
@@ -43,7 +43,7 @@ export function ApartmentSearchPage({ adapter, input }: ApartmentSearchPageProps
         </div>
         <div className="grid items-start gap-6 lg:grid-cols-[1.05fr_1fr]">
           <Card className="shadow-Shadow-Elevated backdrop-blur-xl">
-            <CardHeader><CardTitle><span className="flex items-center gap-3"><Building2Icon className="size-5" aria-hidden="true" />Your search brief</span></CardTitle><CardDescription>The requirements submitted with your search.</CardDescription></CardHeader>
+            <CardHeader><CardTitle><span className="flex items-center gap-3"><Building2Icon className="size-5" aria-hidden="true" />Your search brief</span></CardTitle><CardDescription>{sampleInput ? 'Development sample input. Backend task processing is simulated.' : 'The requirements submitted with your search.'}</CardDescription></CardHeader>
             <CardContent className="flex flex-col gap-6">
               <p className="text-base leading-relaxed whitespace-pre-wrap">{brief?.requirements ?? 'Your prepared apartment requirements will appear here.'}</p>
               <div className="flex flex-col gap-2"><p className="text-xs font-medium tracking-wider text-muted-foreground uppercase">Search sites</p><p className="text-sm break-words">{brief?.target_sites.join(' · ') ?? 'No sites selected yet'}</p></div>

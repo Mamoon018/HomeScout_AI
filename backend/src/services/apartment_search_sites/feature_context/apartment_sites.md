@@ -469,12 +469,102 @@ The webpage acts as the trigger point for the task by initializing the browser e
 ### Flow-C: Track Progress
 
 - **NFR-1:** Make the first status request immediately after receiving the confirmed task ID and required authentication context. While the task remains active, poll every **10 seconds** when the page is visible and connectivity is available.
-- **NFR-2:** Polling should start only after the backend's authoritative confirmation (relayed via the browser extension) that the task has been created, and after the extension passes the credentials required to make authenticated polling requests to the backend.
+- **NFR-2:** Polling should start only after the backend's authoritative confirmation (relayed via the browser extension) that the task has been created, using the existing browser-managed HttpOnly session cookies. The extension never passes credentials to the webpage.
 - **NFR-3:** Frontend-generated progress messages should keep rotating every **5 seconds**.
-- **NFR-4:** The webpage should store the authentication credentials, once received from the browser extension, so it can reuse them for succeeding polling requests. It should do this in a reliable manner.
+- **NFR-4:** The browser retains the existing HttpOnly session cookies for authenticated polling. The webpage stores task identity and its initiation handoff, never authentication credentials from the extension.
 - **NFR-5:** Each polling request must have a finite timeout. The frontend must not start another status request while the previous one is pending, preventing requests from accumulating when the backend responds slowly.
 - **NFR-6:** Backend responses must determine task state and stage. Rotating frontend messages must not imply actions, progress, or completion that the backend has not reported.
 - **NFR-7:** Repeated responses for the same stage must not add duplicate timeline entries or restart message rotation. Older responses must not overwrite newer progress, and responses belonging to a previous task must not affect the current task.
 - **NFR-8:** A failed or timed-out poll must preserve the last known progress and show that updates are temporarily unavailable. It must not mark the task failed or its current stage completed. Polling should resume automatically when requests succeed.
 - **NFR-9:** Stop polling and rotating progress messages when the task reaches a terminal state or the user leaves the page. Clean up existing timers before starting tracking for another task.
 - **NFR-10:** Message rotation must not move keyboard focus or repeatedly interrupt screen-reader users. Stage status must be understandable through text, rather than through color or animation alone.
+
+
+
+
+-----------------------------------------------------------
+-----------------------------------------------------------
+# 2. Browser Extension (IN-PROGRESS)
+-----------------------------------------------------------
+-----------------------------------------------------------
+
+## Concept of Implementation of browser extension for step-1 to step-4:
+
+Problem it solves:
+Browser extension will be taking actions on user browser but before that it needs to request for task creation on the backend so, that it can get task id in response which it can pass to the frontend. Later on, both frontend & extension will be able to use this task-id whenever they are requesting backend regarding this task.
+
+## Scenarios of User journeys:
+
+1. Flow-A -- Extension gets triggered: As user clicks on the start search and creates the idempotency then it triggers the browser extension and share the key along with the input params that are required to call the backend endpoint to create & start the task for the user.
+2. Flow-B -- Receive from backend and relay confirmation to frontend: Validate the returned task reference, persist its association with the initiation, and return confirmation to the requesting frontend. Frontend then starts its polling.
+
+(LATER-AFTER INITIAL IMPLEMENTATION)
+
+3. Flow-C -- Extension unavailable and reasons could be Extension is missing, or unreachable.
+Flow-D -- Initiation rejected by browser extension due to Invalid inputs, expired authentication.
+
+4. Flow-E -- Extension-interrupted: Service worker stops before sending the request, during the request, or after receiving the response but before the frontend confirms receipt. Before sending the request, the extension persists the idempotency key and input snapshot and schedules a browser-managed recovery alarm. If interrupted, the alarm wakes the worker to recover the saved record. If the task ID is unknown, it retries the existing creation endpoint with the same key and inputs. If the task ID is already stored, it resends the confirmation to the frontend without repeating creation. Recovery continues with bounded retries until the frontend acknowledges receipt, after which the alarm is cleared. Within the current browser session, each new worker lifetime repairs missing alarms. Browser-startup restoration, browser restart, and frontend-tab closure recovery are excluded for capabilities 1–4.
+
+5. Flow-F -- Relay rejection or failure: Upon first time rejection from the backend to extension, the extension should translate backend and communication outcomes into the frontend’s existing outcome format. However, once frontend has the task-id then it will have direct connection with backend and will not need to know about task progress from browser extension. It will be communicating directly with the backend.
+
+6. Flow-G --Handle a repeated initiation: When the frontend retries, reuse the original request. If the task ID is not yet known, call the existing idempotent creation endpoint again. The backend supplies duplicate protection
+
+7. Flow-H -- Handle concurrent initiations: If the user starts searches from two frontend tabs, the extension must keep each initiation request associated with its originating tab and return each response to the correct tab. It must preserve the backend’s existing “A search is already running” response when another task is active.
+
+
+### Functional requirements
+**Flow-A:**
+
+FR-A1: Receive the idempotency key and complete input snapshot through the frontend-to-extension bridge.
+FR-A2: Validate the initiation message against the supported contract.
+FR-A3: Store the initiation record for subsequent requests and recovery.
+FR-A4: Submit the accepted request to the existing authenticated creation endpoint.
+FR-A5: If a receipt acknowledgement is provided, distinguish it from task-creation confirmation.
+FR-A6: The extension must continue operating in its assigned execution tab while the user switches tabs, browses other pages in other tabs, or leaves the frontend. It must keep targeting the execution tab by its stored tab ID. Closing that execution tab stops its browser execution.
+FR-A7: When the task’s tab closes, the extension must request cancellation through the existing backend cancel endpoint.
+
+**Flow-B:**
+| ID | Requirement |
+|---|---|
+| **FR-B1: Receive and validate confirmation** | The extension must receive the creation response and validate its success status and task reference against the existing contract: `task_id`, `state`, `stage`, and `updated_at`. |
+| **FR-B2: Store the task association** | The extension must store the validated task reference against the initiation record created in Flow A, making the task ID available for subsequent extension requests. |
+| **FR-B3: Relay confirmation** | The extension must return the confirmed task reference to the requesting frontend through the initiation adapter, preserving compatibility with the frontend’s existing success outcome format. |
+| **FR-B4: Record frontend receipt** | The extension messaging bridge must support a receipt acknowledgement from the frontend and record that the confirmation was received. This acknowledgement confirms delivery, not task execution or completion. |
+
+
+
+### Non functional requirements:
+Flow-A:
+
+| ID | Extension requirement |
+|---|---|
+| **NFR-A1: Persistence ordering** | Complete initiation storage successfully before calling the backend or acknowledging that the request has been stored. |
+| **NFR-A2: Request integrity** | Preserve the accepted key and input snapshot unchanged throughout submission and retries. |
+| **NFR-A3: Interruption tolerance** | Retain accepted initiation records across worker termination and frontend disconnection. Browser-restart retention should be an explicit scope decision. |
+| **NFR-A4: Correlation** | Associate every response with its originating initiation and requester. A delayed response must not overwrite another initiation’s record. |
+| **NFR-A5: Bounded waiting** | Use a 60-second frontend initiation deadline, a 30-second total deadline for subsequent frontend operations, and a 180-second application allowance per extension HTTP attempt. Timeout must remain an uncertain outcome when creation may have occurred. Frontend timeout need to be 1 minute before receiving the task - id from browser extension and after that it must be 30 seconds. However, for the interaction of the browser extension and backend the timeout of extension must be at least 3 minutes for every request because backend can take time|
+| **NFR-A6: Controlled concurrency** | Permit at most one creation request in flight per initiation within the extension. Repeated messages must reuse its stored request. |
+| **NFR-A7: Trusted messaging** | Accept initiation messages only from approved frontend origins and validate their sender and structure. |
+| **NFR-A8: Safe storage failure** | If initiation storage fails, do not submit the request or acknowledge successful storage. Return a recoverable failure. |
+| **NFR-A9: Retention safety** | Do not overwrite unresolved records when another initiation arrives. Tab closure alone must not erase the information needed to resolve an uncertain creation. |
+| **NFR-A10: Contract fidelity** | Preserve backend task identity and error meaning when returning frontend outcomes. Never report task creation merely because the request was sent or locally stored. |
+
+
+Flow-B:
+| ID | Requirement |
+|---|---|
+| **NFR-B1: Save before relay** | The task reference and its association with the initiation must be persisted successfully before the extension sends successful confirmation to the frontend. |
+| **NFR-B2: Consistent storage** | The saved task reference must remain available after worker termination and same-tab frontend reload within the current browser session. Browser-restart recovery is excluded from capabilities 1–4. A partial write must not appear as a fully stored confirmation. |
+|NFR-B3: Response integrity: The extension must store and relay the backend-provided task_id, state, stage, and updated_at without changing their values.|
+| **NFR-B4: Correct association** | Storing or relaying confirmation must preserve the originating initiation and requester association. A response must not overwrite another initiation’s record. This applies Flow-A’s correlation guarantee to the confirmation handoff. |
+| **NFR-B5: Valid confirmation only** | A malformed or incomplete response must not be stored as confirmed task identity or relayed as successful initiation. It must be handed to Flow F for failure reporting. |
+NFR-B6: Bounded waiting: The frontend must wait up to one minute for task confirmation from the extension. If confirmation has not arrived, it must show initiation as unconfirmed. This frontend timeout must not cancel the extension’s pending backend request, whose timeout must be at least three minutes. A later confirmation must remain available for delivery or recovery. |
+| **NFR-B7: Verified receipt** | Mark delivery acknowledged only when the acknowledgement matches the initiation and intended frontend recipient. Sending a message alone must not count as confirmed receipt. |
+
+
+
+
+
+## Implemented initiation boundary (2026-12-08)
+
+Capabilities 1–4 and Flow E initiation recovery are implemented with a Chrome MV3 external port, a trusted-context session ledger, direct cookie-authenticated worker requests, browser recovery alarms, exact saved task references, and matching controller-adoption receipts. Session recovery covers worker termination and same-tab reload only. Execution tabs, tab-close cancellation, browser restart, and backend service internals remain deferred. See [implementation plan](Browser_Extension_Initiation_Implementation_Plan.md) and [extension setup](../../../../../browser-extension/README.md).

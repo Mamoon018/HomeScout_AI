@@ -1,3 +1,5 @@
+> Browser extension integration update (2026-12-08): initiation now waits 60 seconds; subsequent apartment status/cancel operations have one 30-second total deadline including refresh/retries. The real adapter supports same-tab reload, alarm-driven current-session recovery, late controller adoption, and matching receipts. Cookie credentials are never transferred. Earlier demo-only or manual-only recovery descriptions below are historical. See [browser extension implementation](Browser_Extension_Initiation_Implementation_Plan.md).
+
 # Task initiation, cancellation, and progress: mechanisms and components
 
 Status: finalized mechanism/component approach choices for the MVP frontend increment. Critical choices remain explicit implementation constraints.

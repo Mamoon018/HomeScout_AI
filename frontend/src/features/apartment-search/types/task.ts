@@ -23,7 +23,14 @@ export type TaskReference = z.infer<typeof referenceSchema>
 export type InitiationIntent = StartTaskRequest
 export type TaskFailure = { kind: 'network' | 'timeout' | 'unauthenticated' | 'rejected' | 'active_task' | 'already_ended' | 'not_found' | 'unavailable' | 'invalid_response' | 'extension_unavailable'; code?: string; taskId?: string }
 export type TaskOutcome<T> = { ok: true; value: T } | { ok: false; error: TaskFailure }
-export type ExtensionInitiationAdapter = { initiate(intent: InitiationIntent): Promise<TaskOutcome<TaskReference>> }
+export type ConfirmationDelivery = { key: string; outcome: TaskOutcome<TaskReference> }
+export type ExtensionInitiationAdapter = {
+  initiate(intent: InitiationIntent): Promise<TaskOutcome<TaskReference>>
+  recover?(intent: InitiationIntent, resume: boolean): Promise<TaskOutcome<TaskReference>>
+  subscribe?(listener: (delivery: ConfirmationDelivery) => void): () => void
+  acknowledge?(key: string, taskId: string): void
+  disconnect?(): void
+}
 export type TaskApi = {
   getTaskStatus(taskId: string): Promise<TaskOutcome<TaskReference>>
   cancelTask(taskId: string): Promise<TaskOutcome<TaskReference>>

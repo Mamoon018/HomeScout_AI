@@ -14,6 +14,58 @@ const statusApi = () => ({ getTaskStatus: vi.fn().mockResolvedValue(ok(task)), c
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
+it('adopts late confirmation after the 60-second default and acknowledges only matching identity', async () => {
+  sessionStorage.clear()
+  let deliver!: (delivery: { key: string; outcome: TaskOutcome<TaskReference> }) => void
+  const pending = deferred<TaskOutcome<TaskReference>>()
+  const adapter = { initiate: vi.fn(() => pending.promise), recover: vi.fn(),
+    subscribe: vi.fn(listener => { deliver = listener; return vi.fn() }), acknowledge: vi.fn(), disconnect: vi.fn() }
+  const api = statusApi()
+  const { result, unmount } = renderHook(() => useApartmentSearch({ adapter, api }))
+  let starting!: Promise<void>
+  act(() => { starting = result.current.start(apartmentInput) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(59999) })
+  expect(result.current.state.operation).toBe('starting')
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); await starting })
+  expect(result.current.state.uncertainty).toBe('initiation')
+  const key = result.current.state.intent!.idempotency_key
+  await act(async () => deliver({ key: crypto.randomUUID(), outcome: ok(task) }))
+  expect(adapter.acknowledge).not.toHaveBeenCalled()
+  await act(async () => deliver({ key, outcome: ok(task) }))
+  expect(result.current.state.task).toEqual(task)
+  expect(api.getTaskStatus).toHaveBeenCalledOnce()
+  expect(adapter.acknowledge).toHaveBeenCalledWith(key, task.task_id)
+  unmount(); sessionStorage.clear()
+})
+
+it('restores a saved original request and does not create a replacement initiation', async () => {
+  const intent = { idempotency_key: crypto.randomUUID(), input: apartmentInput }
+  sessionStorage.setItem('homescout.apartment.initiation.v1', JSON.stringify(intent))
+  const adapter = { initiate: vi.fn(), recover: vi.fn().mockResolvedValue(ok(task)), subscribe: vi.fn(() => vi.fn()), acknowledge: vi.fn(), disconnect: vi.fn() }
+  const { result, unmount } = renderHook(() => useApartmentSearch({ adapter, api: statusApi() }))
+  await act(async () => {})
+  expect(adapter.recover).toHaveBeenCalledWith(intent, false)
+  expect(adapter.initiate).not.toHaveBeenCalled()
+  expect(result.current.state.task?.task_id).toBe(task.task_id)
+  unmount(); sessionStorage.clear()
+})
+
+it('allows explicit authenticated resume after reload without a sign-in redirect loop', async () => {
+  const intent = { idempotency_key: crypto.randomUUID(), input: apartmentInput }
+  sessionStorage.setItem('homescout.apartment.initiation.v1', JSON.stringify(intent))
+  const onUnauthenticated = vi.fn()
+  const adapter = { initiate: vi.fn(), recover: vi.fn().mockResolvedValueOnce({ ok: false, error: { kind: 'unauthenticated', code: 'authentication_suspended' } }).mockResolvedValueOnce(ok(task)),
+    subscribe: vi.fn(() => vi.fn()), acknowledge: vi.fn(), disconnect: vi.fn() }
+  const { result, unmount } = renderHook(() => useApartmentSearch({ adapter, api: statusApi(), onUnauthenticated }))
+  await act(async () => {})
+  expect(result.current.state.uncertainty).toBe('initiation')
+  expect(onUnauthenticated).not.toHaveBeenCalled()
+  await act(async () => { await result.current.retryInitiation() })
+  expect(adapter.recover).toHaveBeenLastCalledWith(intent, true)
+  expect(result.current.state.task?.task_id).toBe(task.task_id)
+  unmount(); sessionStorage.clear()
+})
+
 it('guards Start synchronously and reuses exact intent after a lost response', async () => {
   const pending = deferred<TaskOutcome<TaskReference>>()
   const adapter = { initiate: vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(ok(task)) }

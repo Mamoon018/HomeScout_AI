@@ -17,6 +17,9 @@ export type ApiResponse<T> = {
 export type ApiFetchOptions = {
   /** Overrides the default request timeout, for calls that run long server-side work. */
   timeoutMs?: number
+  /** One budget includes refresh waiting, body reads, and every retry. */
+  totalTimeoutMs?: number
+  _deadlineAt?: number
   skipRefresh?: boolean
   _retried?: boolean
   _staleCookieRetry?: boolean
@@ -50,7 +53,8 @@ export async function fetchJson<T>(
     let data: T | null = null
     try {
       data = (await response.json()) as T
-    } catch {
+    } catch (error) {
+      if (controller.signal.aborted) throw error
       data = null
     }
 
@@ -123,22 +127,36 @@ export async function apiFetch<T>(
 ): Promise<ApiResponse<T>> {
   warnIfMockIdInLive(path)
 
+  const deadlineAt = options._deadlineAt ?? (options.totalTimeoutMs === undefined ? undefined : performance.now() + options.totalTimeoutMs)
+  const remaining = () => deadlineAt === undefined ? Infinity : Math.max(0, deadlineAt - performance.now())
+  const timedOut: ApiResponse<T> = { ok: false, status: 0, data: null, aborted: true }
+  async function withinBudget<R>(work: Promise<R>): Promise<R | undefined> {
+    if (deadlineAt === undefined) return work
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try { return await Promise.race([work, new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), remaining()) })]) }
+    finally { clearTimeout(timer) }
+  }
+  if (remaining() <= 0) return timedOut
+
   if (refreshInFlight && !options.skipRefresh) {
-    await refreshInFlight
+    if (await withinBudget(refreshInFlight) === undefined) return timedOut
     await commitSessionCookies()
   }
 
-  const result = await fetchJson<T & ApiErrorBody>(path, init, options.timeoutMs)
+  if (remaining() <= 0) return timedOut
+  const result = await fetchJson<T & ApiErrorBody>(path, init, Math.min(options.timeoutMs ?? (deadlineAt === undefined ? API_TIMEOUT_MS : remaining()), remaining()))
+  if (remaining() <= 0 || result.aborted) return deadlineAt === undefined ? result : timedOut
 
   if (
     !options.skipRefresh &&
     !options._retried &&
     isTokenExpired401(result.data, result.status)
   ) {
-    const refreshed = await ensureRefreshed()
+    const refreshed = await withinBudget(ensureRefreshed())
+    if (refreshed === undefined) return timedOut
     if (refreshed) {
       await commitSessionCookies()
-      return apiFetch<T>(path, init, { ...options, _retried: true })
+      return apiFetch<T>(path, init, { ...options, _deadlineAt: deadlineAt, _retried: true })
     }
   }
 
@@ -149,7 +167,7 @@ export async function apiFetch<T>(
     result.status === 401
   ) {
     await commitSessionCookies()
-    return apiFetch<T>(path, init, { ...options, _staleCookieRetry: true })
+    return apiFetch<T>(path, init, { ...options, _deadlineAt: deadlineAt, _staleCookieRetry: true })
   }
 
   return result

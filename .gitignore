@@ -6,6 +6,8 @@ dist
 backend/certs/
 .playwright-mcp/
 .tmp/apartment-search-tools/
+.tmp/extension-browser-profile/
+.tmp/extension-config.json
 
 # Local AI-tool folders (kept on disk, not shared)
 .agents/

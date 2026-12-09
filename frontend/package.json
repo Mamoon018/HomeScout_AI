@@ -16,7 +16,9 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest",
-    "test:run": "vitest run"
+    "test:run": "vitest run",
+    "build:extension": "tsc -p tsconfig.extension.json && vite build --config vite.extension.config.ts",
+    "test:extension": "vitest run src/test/apartment-search/extensionProtocol.test.ts src/test/apartment-search/extensionWorker.test.ts src/test/apartment-search/browserExtensionAdapter.test.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
@@ -43,6 +45,7 @@
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.4",
+    "@types/chrome": "^0.3.10",
     "@types/node": "^24.13.3",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",

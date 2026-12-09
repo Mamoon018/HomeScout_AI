@@ -1,3 +1,4 @@
+import { createBrowserExtensionAdapter } from '@/features/apartment-search/api/browserExtensionAdapter'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MockBadge } from '@/components/mock-badge'
@@ -18,6 +19,13 @@ async function start() {
 
   let scenario: string | null = null
   let apartmentSearch: ApartmentSearchPageProps = {}
+  if (import.meta.env.VITE_APARTMENT_EXTENSION_ID) {
+    apartmentSearch.adapter = createBrowserExtensionAdapter(import.meta.env.VITE_APARTMENT_EXTENSION_ID)
+    if (import.meta.env.DEV && import.meta.env.VITE_APARTMENT_EXTENSION_SAMPLE === 'true') {
+      apartmentSearch.input = { version: 1, requirements: 'A two-room apartment in Leipzig near a tram stop, with a balcony, under 1,300 euros warm rent.', target_sites: ['Sample Housing Leipzig'] }
+      apartmentSearch.sampleInput = true
+    }
+  }
   if (import.meta.env.DEV && isApartmentDemo()) {
     const { apartmentSearchAdapter, preparedApartmentInput } = await import('@/mocks/apartmentSearchAdapter')
     apartmentSearch = { adapter: apartmentSearchAdapter, input: preparedApartmentInput }

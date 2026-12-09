@@ -12,7 +12,7 @@ const MODE_KEY = 'homescout.mode'
 
 /** True only in a dev build whose env sets `VITE_USE_MOCK_API=true`. */
 export function isMockMode(): boolean {
-  return import.meta.env.DEV === true && import.meta.env.VITE_USE_MOCK_API === 'true' && !isApartmentDemo()
+  return import.meta.env.DEV === true && import.meta.env.VITE_USE_MOCK_API === 'true' && !isApartmentDemo() && !import.meta.env.VITE_APARTMENT_EXTENSION_ID
 }
 
 /** This demo calls FastAPI; it must never install the browser API interceptor. */

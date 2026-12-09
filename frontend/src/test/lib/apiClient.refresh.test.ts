@@ -4,6 +4,21 @@ import { apiFetch, ensureRefreshed, resetRefreshStateForTests } from '@/lib/apiC
 describe('apiClient refresh deduplication', () => {
   const originalFetch = globalThis.fetch
 
+  it('bounds refresh waiting by the original total operation deadline', async () => {
+    vi.useFakeTimers()
+    const fetcher = vi.fn(async (path: RequestInfo | URL) => {
+      if (String(path) === '/auth/refresh') return new Promise<Response>(() => {})
+      return { ok: false, status: 401, json: async () => ({ code: 'token_expired' }) } as Response
+    })
+    vi.stubGlobal('fetch', fetcher)
+    try {
+      const request = apiFetch('/api/apartment-search/tasks/example/status', { method: 'GET' }, { totalTimeoutMs: 30000 })
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(await request).toMatchObject({ ok: false, aborted: true })
+      expect(fetcher).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
+  })
+
   afterEach(() => {
     globalThis.fetch = originalFetch
     vi.unstubAllGlobals()

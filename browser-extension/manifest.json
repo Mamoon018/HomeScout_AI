@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "HomeScout Apartment Search",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "storage",
+    "alarms"
+  ],
+  "background": {
+    "service_worker": "serviceWorker.js",
+    "type": "module"
+  },
+  "externally_connectable": {
+    "matches": []
+  },
+  "host_permissions": [],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAms5UHJmJaI93c80NpaEui9GwCo4IlI7xYUrxWz3aKl5yTSkGAJOfXCZ2eyi8VgBuvNadZht8cDx+vEGV5JIzjhqCTejWuTulbJ1ztuxIzYo8rKBQyT01EG33SBijCFEG25UZscA+JZ/BkrQatMYyR4ECV2DJbR74dhTfZ571+lUFRG/w24g3vVDIDlTsgPmNy6o1G70epH8E/Ol6TcOg7QL8Vl2HlYNHgB4ZUh0X+MuG09sTyCjToFcHnzuj8+vio/q/DAMIN2qatezdK1XW2KK6AAZLCGf/GVbBE24zwamPLP4t0yTnb4EaKONkZHyJoRNteBjgZ3N9gGMGc+CcrQIDAQAB"
+}

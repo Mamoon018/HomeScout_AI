@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import * as apartmentApi from '@/features/apartment-search/api/apartmentSearchApi'
-import { inputSchema, isTerminal, referenceSchema, type ExtensionInitiationAdapter, type InitiationIntent, type TaskApi, type TaskFailure, type TaskInputSnapshot, type TaskOutcome, type TaskReference } from '@/features/apartment-search/types/task'
+import { SESSION_INTENT_KEY } from '@/features/apartment-search/types/extensionProtocol'
+import { startSchema, inputSchema, isTerminal, referenceSchema, type ExtensionInitiationAdapter, type InitiationIntent, type TaskApi, type TaskFailure, type TaskInputSnapshot, type TaskOutcome, type TaskReference } from '@/features/apartment-search/types/task'
 import { compareSnapshot, initialTaskState, taskReducer, type TaskAction } from '@/features/apartment-search/utils/taskState'
 import { useTaskPolling, type PollingTarget } from '@/features/apartment-search/hooks/useTaskPolling'
 
@@ -8,7 +9,7 @@ type Options = { adapter?: ExtensionInitiationAdapter; api?: TaskApi; onUnauthen
 const uncertainCreation = (error: TaskFailure) => ['network', 'timeout', 'unavailable', 'invalid_response'].includes(error.kind)
 
 /** Own actions and guards; every response feeds the same acceptance path. */
-export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthenticated, initiationTimeoutMs = 30000 }: Options = {}) {
+export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthenticated, initiationTimeoutMs = 60000 }: Options = {}) {
   const [state, dispatch] = useReducer(taskReducer, initialTaskState)
   const latest = useRef(initialTaskState)
   const alive = useRef(false)
@@ -67,29 +68,46 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
   const polling = useTaskPolling({ target, enabled: !!target && (!state.task || !isTerminal(state.task.state)) && !authSuspended,
     getStatus: api.getTaskStatus, onResult: onStatus })
 
-  const runIntent = useCallback(async (intent: InitiationIntent, token: number) => {
+  const acceptConfirmation = useCallback((key: string, snapshot: TaskReference, token: number) => {
+    if (!alive.current || token !== generation.current || key !== latest.current.intent?.idempotency_key) return
+    const parsed = referenceSchema.safeParse(snapshot)
+    if (!parsed.success) return
+    const tracked = latest.current.task
+    if (tracked && tracked.task_id !== snapshot.task_id) return
+    const acceptance = acceptSnapshot(parsed.data, token)
+    // An older redelivered creation snapshot can acknowledge an already adopted identity.
+    if (acceptance === 'inconsistent') return
+    if (acceptance === 'obsolete' && tracked?.task_id !== snapshot.task_id) return
+    startGuard.current = false
+    setTarget(previous => previous?.taskId === snapshot.task_id && previous.generation === token ? previous : { taskId: snapshot.task_id, generation: token })
+    adapter?.acknowledge?.(key, snapshot.task_id)
+  }, [acceptSnapshot, adapter])
+
+  const runIntent = useCallback(async (intent: InitiationIntent, token: number, resume = false, recovering = false) => {
     const call = ++invocation.current
+    let timer: ReturnType<typeof setTimeout> | null = null
     let result: TaskOutcome<TaskReference>
     try {
       result = await Promise.race([
-        adapter ? adapter.initiate(intent) : Promise.resolve({ ok: false as const, error: { kind: 'extension_unavailable' as const } }),
+        adapter ? ((resume || recovering) && adapter.recover ? adapter.recover(intent, resume) : adapter.initiate(intent)) : Promise.resolve({ ok: false as const, error: { kind: 'extension_unavailable' as const } }),
         new Promise<TaskOutcome<TaskReference>>((resolve) => {
-          deadlineTimer.current = setTimeout(() => resolve({ ok: false, error: { kind: 'timeout' } }), initiationTimeoutMs)
+          timer = setTimeout(() => resolve({ ok: false, error: { kind: 'timeout' } }), initiationTimeoutMs)
+          deadlineTimer.current = timer
         }),
       ])
     } catch { result = { ok: false, error: { kind: 'unavailable' } } }
     finally {
-      if (deadlineTimer.current) clearTimeout(deadlineTimer.current)
-      deadlineTimer.current = null
+      if (timer) clearTimeout(timer)
+      if (deadlineTimer.current === timer) deadlineTimer.current = null
     }
     if (!alive.current || generation.current !== token || invocation.current !== call) return
     startGuard.current = false
+    if (!result.ok && latest.current.task) return
     if (result.ok) {
       const parsed = referenceSchema.safeParse(result.value)
       if (!parsed.success) result = { ok: false, error: { kind: 'invalid_response' } }
       else {
-        acceptSnapshot(parsed.data, token)
-        setTarget({ taskId: parsed.data.task_id, generation: token })
+        acceptConfirmation(intent.idempotency_key, parsed.data, token)
         return
       }
     }
@@ -102,12 +120,48 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
       return
     }
     if (!result.ok) {
-      const uncertainty = uncertainCreation(result.error) ? 'initiation' : undefined
+      const uncertainty = uncertainCreation(result.error) || (adapter?.recover && ['extension_unavailable', 'unauthenticated'].includes(result.error.kind)) ? 'initiation' : undefined
       if (uncertainty) console.warn('apartment.initiation_unconfirmed', { idempotency_key: intent.idempotency_key, reason: result.error.kind })
       send({ type: 'failure', error: result.error, uncertainty })
-      if (result.error.kind === 'unauthenticated') failAuth()
+      if (result.error.kind === 'unauthenticated' && result.error.code !== 'authentication_suspended') failAuth()
     }
-  }, [adapter, initiationTimeoutMs, acceptSnapshot, polling, send, failAuth])
+  }, [adapter, initiationTimeoutMs, acceptConfirmation, polling, send, failAuth])
+
+  useEffect(() => {
+    if (!adapter?.recover) return
+    const unsubscribe = adapter.subscribe?.(delivery => {
+      if (!alive.current || latest.current.intent?.idempotency_key !== delivery.key) return
+      if (delivery.outcome.ok) acceptConfirmation(delivery.key, delivery.outcome.value, generation.current)
+      else if (!latest.current.task) {
+        startGuard.current = false
+        const error = delivery.outcome.error
+        if (error.kind === 'active_task' && error.taskId) {
+          const next = { taskId: error.taskId, generation: generation.current }
+          setTarget(next)
+          void polling.requestStatus('conflict', next)
+        } else {
+          send({ type: 'failure', error, uncertainty: uncertainCreation(error) || error.kind === 'extension_unavailable' || error.kind === 'unauthenticated' ? 'initiation' : undefined })
+          if (error.kind === 'unauthenticated' && error.code !== 'authentication_suspended') failAuth()
+        }
+      }
+    })
+    try {
+      const saved = sessionStorage.getItem(SESSION_INTENT_KEY)
+      if (saved) {
+        const parsed = startSchema.safeParse(JSON.parse(saved))
+        if (!parsed.success) throw new Error('invalid_session_intent')
+        generation.current++
+        send({ type: 'start', intent: parsed.data })
+        startGuard.current = true
+        void runIntent(parsed.data, generation.current, false, true)
+      }
+    } catch {
+      send({ type: 'failure', error: { kind: 'unavailable', code: 'page_storage_failed' } })
+    }
+    return () => { unsubscribe?.(); adapter.disconnect?.() }
+    // Lifecycle subscription uses refs; request/poll callbacks must not remount recovery.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adapter])
 
   const start = useCallback(async (input: TaskInputSnapshot) => {
     const current = latest.current
@@ -119,14 +173,27 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
     setTarget(null)
     const intent = { idempotency_key: crypto.randomUUID(), input: parsed.data }
     send({ type: 'start', intent })
+    if (adapter?.recover) {
+      try { sessionStorage.setItem(SESSION_INTENT_KEY, JSON.stringify(intent)) }
+      catch {
+        startGuard.current = false
+        send({ type: 'failure', error: { kind: 'unavailable', code: 'page_storage_failed' }, uncertainty: 'initiation' })
+        return
+      }
+    }
     await runIntent(intent, generation.current)
-  }, [runIntent, send])
+  }, [runIntent, send, adapter])
   const retryInitiation = useCallback(async () => {
     if (startGuard.current || !latest.current.intent || latest.current.uncertainty !== 'initiation') return
     startGuard.current = true
     send({ type: 'retry' })
-    await runIntent(latest.current.intent, generation.current)
-  }, [runIntent, send])
+    if (adapter?.recover) {
+      try { sessionStorage.setItem(SESSION_INTENT_KEY, JSON.stringify(latest.current.intent)) }
+      catch { startGuard.current = false; send({ type: 'failure', error: { kind: 'unavailable', code: 'page_storage_failed' }, uncertainty: 'initiation' }); return }
+    }
+    setAuthSuspended(false)
+    await runIntent(latest.current.intent, generation.current, true)
+  }, [runIntent, send, adapter])
 
   const cancel = useCallback(async () => {
     const task = latest.current.task
