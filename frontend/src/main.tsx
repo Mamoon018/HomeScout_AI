@@ -22,7 +22,7 @@ async function start() {
   if (import.meta.env.VITE_APARTMENT_EXTENSION_ID) {
     apartmentSearch.adapter = createBrowserExtensionAdapter(import.meta.env.VITE_APARTMENT_EXTENSION_ID)
     if (import.meta.env.DEV && import.meta.env.VITE_APARTMENT_EXTENSION_SAMPLE === 'true') {
-      apartmentSearch.input = { version: 1, requirements: 'A two-room apartment in Leipzig near a tram stop, with a balcony, under 1,300 euros warm rent.', target_sites: ['Sample Housing Leipzig'] }
+      apartmentSearch.input = { version: 1, requirements: 'A two-room apartment near public transport, with a balcony, under $2,500 per month.', target_sites: ['https://www.apartments.com/'] }
       apartmentSearch.sampleInput = true
     }
   }

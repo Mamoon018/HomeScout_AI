@@ -1,11 +1,13 @@
 /// <reference types="chrome" />
-import { confirmationSchema } from '../types/extensionProtocol'
+import { confirmationSchema, captureDeliverySchema, captureErrorSchema, type CaptureDelivery } from '../types/extensionProtocol'
 import type { ConfirmationDelivery, ExtensionInitiationAdapter, InitiationIntent, TaskOutcome, TaskReference } from '../types/task'
 
 /** A port is a delivery channel, never task ownership or proof of creation. */
 export function createBrowserExtensionAdapter(extensionId: string, runtime = globalThis.chrome?.runtime): ExtensionInitiationAdapter {
   let port: chrome.runtime.Port | null = null
   const listeners = new Set<(delivery: ConfirmationDelivery) => void>()
+  const captureListeners = new Set<(delivery: CaptureDelivery) => void>()
+  const captureErrorListeners = new Set<(delivery: { key: string; task_id: string; error: string }) => void>()
   const pending = new Map<string, { resolve: (outcome: TaskOutcome<TaskReference>) => void; timer: ReturnType<typeof setTimeout> }>()
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let lastIntent: InitiationIntent | null = null
@@ -25,6 +27,16 @@ export function createBrowserExtensionAdapter(extensionId: string, runtime = glo
     port = connected
     connected.onMessage.addListener(raw => {
       if (port !== connected) return
+      const captureError = captureErrorSchema.safeParse(raw)
+      if (captureError.success) {
+        if (captureError.data.key === lastIntent?.idempotency_key) for (const listener of captureErrorListeners) listener(captureError.data)
+        return
+      }
+      const capture = captureDeliverySchema.safeParse(raw)
+      if (capture.success) {
+        if (capture.data.key === lastIntent?.idempotency_key) for (const listener of captureListeners) listener(capture.data)
+        return
+      }
       const parsed = confirmationSchema.safeParse(raw)
       if (!parsed.success) {
         if (lastIntent) settle(lastIntent.idempotency_key, { ok: false, error: { kind: 'invalid_response' } })
@@ -63,11 +75,12 @@ export function createBrowserExtensionAdapter(extensionId: string, runtime = glo
     return new Promise(resolve => {
       const timer = setTimeout(() => settle(key, { ok: false, error: { kind: 'timeout' } }), 60000)
       pending.set(key, { resolve, timer })
-      try { connect().postMessage(kind === 'initiate' ? { protocol_version: 1, kind, intent } : { protocol_version: 1, kind, key, resume }) }
+      try { connect().postMessage(kind === 'initiate' ? { protocol_version: 1, kind, intent: { idempotency_key: key } } : { protocol_version: 1, kind, key, resume }) }
       catch { settle(key, unavailable) }
     })
   }
   return {
+    confirmationDelivery: 'subscription',
     initiate: intent => request(intent, 'initiate'),
     async recover(intent, resume) {
       const outcome = await request(intent, 'recover', resume)
@@ -76,9 +89,11 @@ export function createBrowserExtensionAdapter(extensionId: string, runtime = glo
       return outcome
     },
     subscribe(listener) { disposed = false; listeners.add(listener); return () => { listeners.delete(listener) } },
+    subscribeCapture(listener) { captureListeners.add(listener); return () => { captureListeners.delete(listener) } },
+    subscribeCaptureError(listener) { captureErrorListeners.add(listener); return () => { captureErrorListeners.delete(listener) } },
     acknowledge(key, taskId) {
       if (key !== lastIntent?.idempotency_key) return
-      try { port?.postMessage({ protocol_version: 1, kind: 'received', key, task_id: taskId }) }
+      try { port?.postMessage({ protocol_version: 1, kind: 'received', key, task_id: taskId, confirmation: true, input: lastIntent.input }) }
       catch { console.warn('apartment.receipt_unconfirmed', { idempotency_key: key, task_id: taskId }) }
     },
     disconnect() {

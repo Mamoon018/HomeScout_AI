@@ -13,6 +13,8 @@ logger = logging.getLogger(APARTMENT_SEARCH_LOGGER_NAME)
 async def simulate_analysis(handoff: AnalysisHandoff, *, delay_seconds: float = 3.0,
                             fail: bool = False) -> AnalysisOutcome:
     await asyncio.sleep(delay_seconds)
+    if handoff.input_snapshot is None:
+        return AnalysisOutcome(kind="fail", failure_code="receipt_input_not_uploaded")
     logger.info(json.dumps({"event": "apartment.simulator_outcome", "task_id": str(handoff.task_id),
                             "user_id": str(handoff.user_id), "analysis_token": str(handoff.analysis_token),
                             "outcome": "fail" if fail else "complete"}))

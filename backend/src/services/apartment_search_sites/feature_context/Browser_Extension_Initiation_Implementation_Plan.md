@@ -1,5 +1,13 @@
 # Browser extension initiation implementation plan
 
+2026-12-12 increment: the existing frontend now captures requirements and one selected site,
+reserves a task with the idempotency key alone, and delivers inputs with its task-ID receipt.
+The worker persists receipt inputs and a separate annotated screenshot/map record in IndexedDB.
+The receipt triggers the `target_site_received` execution callback. See the
+[extension README](../../../../../browser-extension/README.md#receipt-driven-target-site-capture)
+for the implemented wire format, recovery behavior, build separation, and browser checks.
+Earlier sections below describe the original full-input initiation increment.
+
 Approved scope: capabilities 1–4 plus Flow E initiation recovery. Implemented 2026-12-08.
 Source of truth: [finalized specification](Browser_Extension_Initiation_Process_Flow_Spec.md).
 Operational setup: [extension README](../../../../../browser-extension/README.md).

@@ -484,7 +484,7 @@ The webpage acts as the trigger point for the task by initializing the browser e
 
 -----------------------------------------------------------
 -----------------------------------------------------------
-# 2. Browser Extension (IN-PROGRESS)
+# 2. Browser Extension (Done)
 -----------------------------------------------------------
 -----------------------------------------------------------
 
@@ -532,6 +532,43 @@ FR-A7: When the task’s tab closes, the extension must request cancellation thr
 | **FR-B4: Record frontend receipt** | The extension messaging bridge must support a receipt acknowledgement from the frontend and record that the confirmation was received. This acknowledgement confirms delivery, not task execution or completion. |
 
 
+**Flow C: Extension Starts Actions on Chrome**
+
+**Summary:** After receiving the receipt, user requirements and target site (currently apartments.com) from the frontend, the extension starts its actions by opening the target site.
+
+ 1.1 Frontend
+- Shows the list of target websites to the user.
+- Shows a composer for submitting user requirements.
+- Sends a **receipt** to the extension containing:
+  - Confirmation
+  - Target site
+  - User requirements
+
+ 1.2 Extension: on receiving the receipt
+1. Checks that user requirements and target site are included.
+2. If yes, stores both together against the **Task-ID** in IndexedDB.
+
+ 1.3 Background service worker
+The extension defines an **"open target site"** callback, called only when a `target_site_received` message event is triggered. It:
+
+1. Opens the target site.
+2. Takes an annotated screenshot.
+3. Creates the compact element map file.
+4. Saves the record in IndexedDB, **separately** from the user requirements and target site stored earlier.
+5. Shares the stored record with the frontend.
+
+ 1.4 Stored record
+
+| Field | Frontend display |
+|---|---|
+| Task-ID | Value |
+| SS-ID | Value |
+| Status | Value |
+| Target site | Value |
+| Annotated screenshot | Image |
+| Compact element map file | **File name only**, not content |
+
+
 
 ### Non functional requirements:
 Flow-A:
@@ -563,8 +600,23 @@ NFR-B6: Bounded waiting: The frontend must wait up to one minute for task confir
 
 
 
+Flow-C:
 
+**Service worker**
+- If inactive, it must wake up when the receipt arrives.
 
-## Implemented initiation boundary (2026-12-08)
+**Persistence**
+- Data is stored in IndexedDB immediately.
+- It must survive the worker going inactive and be retrievable after it wakes.
+- User requirements are stored against the Task-ID, which stays constant.
 
-Capabilities 1–4 and Flow E initiation recovery are implemented with a Chrome MV3 external port, a trusted-context session ledger, direct cookie-authenticated worker requests, browser recovery alarms, exact saved task references, and matching controller-adoption receipts. Session recovery covers worker termination and same-tab reload only. Execution tabs, tab-close cancellation, browser restart, and backend service internals remain deferred. See [implementation plan](Browser_Extension_Initiation_Implementation_Plan.md) and [extension setup](../../../../../browser-extension/README.md).
+**User input**
+- Only one target site can be selected at a time.
+- The user selects the site and writes requirements when initializing the task.
+- The frontend sends them only when sharing the receipt for receiving the Task-ID.
+
+---
+
+**To confirm**
+- **Task-ID:** who generates it, the frontend or another component?
+- **Status:** what are its allowed values?

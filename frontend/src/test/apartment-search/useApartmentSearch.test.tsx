@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react'
 import { useApartmentSearch } from '@/features/apartment-search/hooks/useApartmentSearch'
+import { createBrowserExtensionAdapter } from '@/features/apartment-search/api/browserExtensionAdapter'
 import { apartmentInput, apartmentTaskBody as task } from '@/mocks/fixtures/apartmentTaskBodies'
 import type { TaskOutcome, TaskReference } from '@/features/apartment-search/types/task'
 
@@ -11,8 +12,59 @@ const deferred = <T,>() => {
 const ok = (value: TaskReference): TaskOutcome<TaskReference> => ({ ok: true, value })
 const statusApi = () => ({ getTaskStatus: vi.fn().mockResolvedValue(ok(task)), cancelTask: vi.fn().mockResolvedValue(ok({ ...task, state: 'cancelled', updated_at: '2026-12-07T12:00:00.000002Z' })) })
 
+function browserBridge() {
+  const ports: { message: (raw: unknown) => void; disconnect: () => void; postMessage: ReturnType<typeof vi.fn> }[] = []
+  const runtime = { connect: vi.fn(() => {
+    const channel = { message: (raw: unknown) => { void raw }, disconnect: () => {}, postMessage: vi.fn() }
+    ports.push(channel)
+    return { postMessage: channel.postMessage, disconnect: vi.fn(),
+      onMessage: { addListener: (listener: typeof channel.message) => { channel.message = listener } },
+      onDisconnect: { addListener: (listener: () => void) => { channel.disconnect = listener } } }
+  }) } as unknown as NonNullable<Parameters<typeof createBrowserExtensionAdapter>[1]>
+  return { adapter: createBrowserExtensionAdapter('a'.repeat(32), runtime), ports }
+}
+
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+it('sends one receipt for the initial real-bridge confirmation and another after reconnect/redelivery', async () => {
+  sessionStorage.clear()
+  const bridge = browserBridge()
+  const { result, unmount } = renderHook(() => useApartmentSearch({ adapter: bridge.adapter, api: statusApi() }))
+  let starting!: Promise<void>
+  act(() => { starting = result.current.start(apartmentInput) })
+  const key = result.current.state.intent!.idempotency_key
+  const delivery = { protocol_version: 1, kind: 'confirmation', key, outcome: ok(task) }
+  await act(async () => { bridge.ports[0].message(delivery); await starting })
+  const receipts = (index: number) => bridge.ports[index].postMessage.mock.calls.filter(([message]) => message.kind === 'received')
+  expect(result.current.state.task).toEqual(task)
+  expect(receipts(0)).toHaveLength(1)
+  // The worker may redeliver if the original receipt was lost in transit.
+  await act(async () => { bridge.ports[0].message(delivery) })
+  expect(receipts(0)).toHaveLength(2)
+  act(() => { bridge.ports[0].disconnect() })
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+  expect(bridge.ports[1].postMessage).toHaveBeenCalledWith({ protocol_version: 1, kind: 'recover', key, resume: false })
+  await act(async () => { bridge.ports[1].message(delivery) })
+  expect(receipts(1)).toHaveLength(1)
+  expect(result.current.state.task?.task_id).toBe(task.task_id)
+  unmount(); sessionStorage.clear()
+})
+
+it('acknowledges a late real-bridge confirmation even when the controller timed out before the adapter waiter', async () => {
+  sessionStorage.clear()
+  const bridge = browserBridge()
+  const { result, unmount } = renderHook(() => useApartmentSearch({ adapter: bridge.adapter, api: statusApi(), initiationTimeoutMs: 30 }))
+  let starting!: Promise<void>
+  act(() => { starting = result.current.start(apartmentInput) })
+  const key = result.current.state.intent!.idempotency_key
+  await act(async () => { await vi.advanceTimersByTimeAsync(30); await starting })
+  expect(result.current.state.uncertainty).toBe('initiation')
+  await act(async () => { bridge.ports[0].message({ protocol_version: 1, kind: 'confirmation', key, outcome: ok(task) }) })
+  expect(result.current.state.task).toEqual(task)
+  expect(bridge.ports[0].postMessage.mock.calls.filter(([message]) => message.kind === 'received')).toHaveLength(1)
+  unmount(); sessionStorage.clear()
+})
 
 it('adopts late confirmation after the 60-second default and acknowledges only matching identity', async () => {
   sessionStorage.clear()

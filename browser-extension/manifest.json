@@ -5,7 +5,8 @@
   "minimum_chrome_version": "116",
   "permissions": [
     "storage",
-    "alarms"
+    "alarms",
+    "debugger"
   ],
   "background": {
     "service_worker": "serviceWorker.js",

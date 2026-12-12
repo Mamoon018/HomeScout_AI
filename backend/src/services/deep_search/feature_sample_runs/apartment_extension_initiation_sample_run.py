@@ -34,7 +34,7 @@ async def run_sample(args):
     root = Path(__file__).resolve().parents[5]
     intent = {'idempotency_key': str(uuid4()), 'input': {
         'version': 1, 'requirements': 'A two-room apartment in Leipzig near a tram stop, with a balcony, under 1,300 euros warm rent.',
-        'target_sites': ['Sample Housing Leipzig'],
+        'target_sites': ['https://www.apartments.com/'],
     }}
     print('\n=== Seeded frontend handoff ===\n' + json.dumps(intent, indent=2), flush=True)
     command = ['node', str(root / 'frontend/scripts/apartmentExtensionBrowserCheck.mjs'), '--sample', '--origin', args.origin]

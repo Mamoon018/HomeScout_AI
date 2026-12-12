@@ -2,6 +2,7 @@
 import { startExtension, validateSender } from '../../../../browser-extension/src/serviceWorker'
 import { createTaskCreationClient } from '../../../../browser-extension/src/taskCreationClient'
 import { RECORD_PREFIX } from '../../../../browser-extension/src/initiationLedger'
+import { executionStoreFixture } from './executionStoreFixture'
 
 const key = '12345678-1234-4234-8234-123456789012'
 const task = { task_id: '22345678-1234-4234-8234-123456789012', state: 'collecting', stage: 'Collecting', updated_at: '2026-12-08T12:00:00.123456Z' }
@@ -11,6 +12,7 @@ function event<T extends (...args: never[]) => unknown>() {
   return { addListener: (listener: T) => listeners.push(listener), emit: (...args: Parameters<T>) => { for (const listener of listeners) listener(...args) } }
 }
 function fixture() {
+  const executionStore = executionStoreFixture()
   const records: Record<string, unknown> = {}
   const alarms = new Map<string, chrome.alarms.Alarm>()
   const onConnectExternal = event<(port: chrome.runtime.Port) => void>()
@@ -33,7 +35,7 @@ function fixture() {
     onConnectExternal.emit(value)
     return { value, send: onMessage.emit, disconnect: onDisconnect.emit }
   }
-  return { api, records, alarms, session, port, onAlarm }
+  return { api, records, alarms, session, port, onAlarm, executionStore }
 }
 const flush = async () => { for (let i = 0; i < 80; i++) await Promise.resolve() }
 const response = (body: unknown = task, status = 202) => new Response(JSON.stringify(body), { status })
@@ -47,7 +49,7 @@ it('persists and arms before HTTP, saves exact confirmation, and commits receipt
     expect(f.alarms.has('apartment:' + key)).toBe(true)
     return response()
   })
-  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher)
+  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher, f.executionStore)
   await worker.ready
   const p = f.port()
   p.send({ protocol_version: 1, kind: 'initiate', intent }); await flush()
@@ -55,14 +57,16 @@ it('persists and arms before HTTP, saves exact confirmation, and commits receipt
   expect(fetcher.mock.calls[0]).toBeDefined()
   expect(p.value.postMessage).toHaveBeenCalledWith(expect.objectContaining({ outcome: { ok: true, value: task } }))
   expect(f.records[RECORD_PREFIX + key]).toMatchObject({ reference: task, received: false })
-  p.send({ protocol_version: 1, kind: 'received', key, task_id: task.task_id }); await flush()
+  // Keep this initiation test focused on acknowledgement, with a saved completed capture.
+  await f.executionStore.saveCapture({ task_id: task.task_id, ss_id: key, status: 'completed', target_site: 'https://www.apartments.com/', compact_element_map_file: 'saved.elements.json' })
+  p.send({ protocol_version: 1, kind: 'received', key, task_id: task.task_id, confirmation: true, input: { ...intent.input, target_sites: ['https://www.apartments.com/'] } }); await flush()
   expect(f.records[RECORD_PREFIX + key]).toMatchObject({ received: true })
   expect(f.alarms.size).toBe(0)
 })
 it('shares duplicate and alarm work, and binds a reloaded document to the same live creation', async () => {
   const f = fixture(); let finish!: (value: Response) => void
   const fetcher = vi.fn(() => new Promise<Response>(resolve => { finish = resolve }))
-  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher); await worker.ready
+  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher, f.executionStore); await worker.ready
   const first = f.port()
   first.send({ protocol_version: 1, kind: 'initiate', intent }); first.send({ protocol_version: 1, kind: 'initiate', intent }); await flush()
   f.onAlarm.emit({ name: 'apartment:' + key, scheduledTime: Date.now(), persistAcrossSessions: false }); await flush()
@@ -72,12 +76,26 @@ it('shares duplicate and alarm work, and binds a reloaded document to the same l
   expect(fetcher).toHaveBeenCalledOnce()
   expect(first.value.postMessage).not.toHaveBeenCalled()
   expect(second.value.postMessage).toHaveBeenCalledWith(expect.objectContaining({ outcome: { ok: true, value: task } }))
-  first.send({ protocol_version: 1, kind: 'received', key, task_id: task.task_id }); await flush()
+  first.send({ protocol_version: 1, kind: 'received', key, task_id: task.task_id, confirmation: true, input: { ...intent.input, target_sites: ['https://www.apartments.com/'] } }); await flush()
   expect(f.records[RECORD_PREFIX + key]).toMatchObject({ received: false })
+})
+it('logs a failed frontend send without claiming task confirmation was sent, then reports a successful redelivery', async () => {
+  const f = fixture(); const fetcher = vi.fn(async () => response())
+  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher, f.executionStore); await worker.ready
+  const p = f.port()
+  vi.mocked(p.value.postMessage).mockImplementationOnce(() => { throw new Error('Port disconnected') })
+  p.send({ protocol_version: 1, kind: 'initiate', intent }); await flush()
+  const infoEvents = () => vi.mocked(console.info).mock.calls.map(([message]) => JSON.parse(message as string))
+  expect(infoEvents().some(event => event.event === 'apartment.extension.frontend_task_confirmation_sent')).toBe(false)
+  expect(vi.mocked(console.warn).mock.calls.map(([message]) => JSON.parse(message as string))).toContainEqual(expect.objectContaining({ event: 'apartment.extension.frontend_task_outcome_send_failed' }))
+  p.send({ protocol_version: 1, kind: 'recover', key, resume: false }); await flush()
+  expect(fetcher).toHaveBeenCalledOnce()
+  expect(infoEvents()).toContainEqual(expect.objectContaining({ event: 'apartment.extension.frontend_task_confirmation_sent', task_id: task.task_id, message: expect.stringContaining('receipt is not yet acknowledged') }))
+  expect(JSON.stringify(infoEvents())).not.toContain(intent.input.requirements)
 })
 it.each(['storage', 'alarm'])('does not dispatch across a failed %s gate', async failure => {
   const f = fixture(); const fetcher = vi.fn()
-  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher); await worker.ready
+  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher, f.executionStore); await worker.ready
   if (failure === 'storage') f.session.set.mockRejectedValue(new Error('quota'))
   else vi.mocked(f.api.alarms.create).mockRejectedValue(new Error('alarm failure'))
   f.port().send({ protocol_version: 1, kind: 'initiate', intent }); await flush()
@@ -85,11 +103,11 @@ it.each(['storage', 'alarm'])('does not dispatch across a failed %s gate', async
 })
 it('recreates a worker and redelivers saved identity without another create', async () => {
   const f = fixture(); const fetcher = vi.fn(async () => response())
-  await startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher).ready
+  await startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher, f.executionStore).ready
   f.port().send({ protocol_version: 1, kind: 'initiate', intent }); await flush()
   // A new fixture represents a fresh worker lifetime over the same session storage.
   const restarted = fixture(); Object.assign(restarted.records, structuredClone(f.records))
-  await startExtension(restarted.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher).ready
+  await startExtension(restarted.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher, restarted.executionStore).ready
   const p = restarted.port(7, 'reloaded')
   p.send({ protocol_version: 1, kind: 'recover', key, resume: false }); await flush()
   expect(fetcher).toHaveBeenCalledOnce()
@@ -97,7 +115,7 @@ it('recreates a worker and redelivers saved identity without another create', as
 })
 it('bounds uncertain replay and preserves exhaustion across worker reinitialization', async () => {
   const f = fixture(); const fetcher = vi.fn(async () => { throw new TypeError('offline') })
-  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher); await worker.ready
+  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher, f.executionStore); await worker.ready
   f.port().send({ protocol_version: 1, kind: 'initiate', intent }); await flush()
   for (let i = 0; i < 6; i++) { f.onAlarm.emit({ name: 'apartment:' + key, scheduledTime: Date.now(), persistAcrossSessions: false }); await flush() }
   expect(fetcher).toHaveBeenCalledTimes(4)
@@ -133,7 +151,7 @@ it('rejects wrong origins, frames, opaque origins and missing document metadata'
 
 it('retains the accepted snapshot and rejects changed input or cross-tab transfer', async () => {
   const f = fixture(); const fetcher = vi.fn(async () => response())
-  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher); await worker.ready
+  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher, f.executionStore); await worker.ready
   const first = f.port()
   first.send({ protocol_version: 1, kind: 'initiate', intent }); await flush()
   first.send({ protocol_version: 1, kind: 'initiate', intent: { ...intent, input: { ...intent.input, requirements: 'Different' } } }); await flush()
@@ -153,7 +171,7 @@ it('withholds success on reference-write failure and recovers using the unchange
     return originalSet(values)
   })
   const fetcher = vi.fn<typeof fetch>(async () => response())
-  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher); await worker.ready
+  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher, f.executionStore); await worker.ready
   const p = f.port(); p.send({ protocol_version: 1, kind: 'initiate', intent }); await flush()
   expect(p.value.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: { ok: true, value: task } }))
   expect(f.records[RECORD_PREFIX + key]).toMatchObject({ phase: 'submitting', reference: null })
@@ -166,7 +184,7 @@ it('withholds success on reference-write failure and recovers using the unchange
 
 it('suspends on authentication loss and only explicit resume starts a new bounded cycle', async () => {
   const f = fixture(); const fetcher = vi.fn().mockResolvedValueOnce(response({ code: 'unauthenticated' }, 401)).mockResolvedValue(response())
-  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher); await worker.ready
+  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher, f.executionStore); await worker.ready
   const p = f.port(); p.send({ protocol_version: 1, kind: 'initiate', intent }); await flush()
   expect(f.records[RECORD_PREFIX + key]).toMatchObject({ recovery: 'suspended', submissions: 1 })
   p.send({ protocol_version: 1, kind: 'recover', key, resume: false }); await flush()
@@ -174,4 +192,67 @@ it('suspends on authentication loss and only explicit resume starts a new bounde
   p.send({ protocol_version: 1, kind: 'recover', key, resume: true }); await flush()
   expect(fetcher).toHaveBeenCalledTimes(2)
   expect(f.records[RECORD_PREFIX + key]).toMatchObject({ phase: 'confirmed', submissions: 1 })
+})
+
+it('reserves a task without inputs and persists receipt inputs before execution', async () => {
+  const f = fixture(); const fetcher = vi.fn(async () => response())
+  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher, f.executionStore); await worker.ready
+  const p = f.port()
+  p.send({ protocol_version: 1, kind: 'initiate', intent: { idempotency_key: key } }); await flush()
+  expect(JSON.parse((fetcher.mock.calls as unknown as [unknown, RequestInit][])[0][1].body as string)).toEqual({ idempotency_key: key })
+  expect(f.executionStore.acceptInput).not.toHaveBeenCalled()
+  await f.executionStore.saveCapture({ task_id: task.task_id, ss_id: key, status: 'completed', target_site: 'https://www.apartments.com/', compact_element_map_file: 'saved.elements.json' })
+  const input = { ...intent.input, target_sites: ['https://www.apartments.com/'] }
+  p.send({ protocol_version: 1, kind: 'received', key, task_id: task.task_id, confirmation: true, input }); await flush()
+  expect(await f.executionStore.getInput(task.task_id)).toMatchObject({ task_id: task.task_id, input })
+  expect(p.value.postMessage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'capture', record: expect.objectContaining({ task_id: task.task_id }) }))
+  p.send({ protocol_version: 1, kind: 'received', key, task_id: task.task_id, confirmation: true, input: { ...input, requirements: 'Changed' } }); await flush()
+  expect((await f.executionStore.getInput(task.task_id))?.input.requirements).toBe(intent.input.requirements)
+  expect(p.value.postMessage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'capture_error' }))
+})
+
+it('does not acknowledge delivery or start execution after IndexedDB input storage fails', async () => {
+  const f = fixture(); const fetcher = vi.fn(async () => response())
+  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher, f.executionStore); await worker.ready
+  const p = f.port(); p.send({ protocol_version: 1, kind: 'initiate', intent: { idempotency_key: key } }); await flush()
+  vi.mocked(f.executionStore.acceptInput).mockRejectedValueOnce(new Error('quota'))
+  p.send({ protocol_version: 1, kind: 'received', key, task_id: task.task_id, confirmation: true, input: { ...intent.input, target_sites: ['https://www.apartments.com/'] } }); await flush()
+  expect(f.records[RECORD_PREFIX + key]).toMatchObject({ received: false })
+  expect(f.executionStore.saveCapture).not.toHaveBeenCalled()
+  expect(p.value.postMessage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'capture_error' }))
+})
+
+it('persists concurrent identical receipts once and redelivers the saved capture after frontend reload', async () => {
+  const f = fixture(); const fetcher = vi.fn(async () => response())
+  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher, f.executionStore); await worker.ready
+  const p = f.port(); p.send({ protocol_version: 1, kind: 'initiate', intent: { idempotency_key: key } }); await flush()
+  await f.executionStore.saveCapture({ task_id: task.task_id, ss_id: key, status: 'completed', target_site: 'https://www.apartments.com/', compact_element_map_file: 'saved.elements.json' })
+  const receipt = { protocol_version: 1, kind: 'received', key, task_id: task.task_id, confirmation: true, input: { ...intent.input, target_sites: ['https://www.apartments.com/'] } }
+  const writes = f.session.set.mock.calls.length
+  const captureWrites = vi.mocked(f.executionStore.saveCapture).mock.calls.length
+  p.send(receipt); p.send(receipt); await flush()
+  expect(f.session.set).toHaveBeenCalledTimes(writes + 1)
+  const events = () => vi.mocked(console.info).mock.calls.map(([message]) => JSON.parse(message as string))
+  expect(events().filter(event => event.event === 'apartment.extension.frontend_task_id_receipt_saved')).toHaveLength(1)
+  expect(events().filter(event => event.event === 'apartment.extension.frontend_task_inputs_saved_in_indexeddb')).toHaveLength(1)
+  expect(events().filter(event => event.event === 'apartment.extension.frontend_task_id_receipt_already_saved')).toHaveLength(1)
+  const reloaded = f.port(7, 'reloaded-document')
+  reloaded.send({ protocol_version: 1, kind: 'recover', key, resume: false }); await flush()
+  reloaded.send(receipt); await flush()
+  expect(f.session.set).toHaveBeenCalledTimes(writes + 1)
+  expect(f.executionStore.saveCapture).toHaveBeenCalledTimes(captureWrites)
+  expect(reloaded.value.postMessage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'capture', record: expect.objectContaining({ ss_id: key, status: 'completed' }) }))
+  expect(fetcher).toHaveBeenCalledOnce()
+  expect(f.alarms.size).toBe(0)
+})
+
+it('skips unchanged ledger writes but still persists real changes', async () => {
+  const f = fixture(); const fetcher = vi.fn(async () => response())
+  const worker = startExtension(f.api, ['https://localhost:5173'], 'https://localhost:5173', fetcher, f.executionStore); await worker.ready
+  f.port().send({ protocol_version: 1, kind: 'initiate', intent }); await flush()
+  const writes = f.session.set.mock.calls.length
+  await worker.ledger.update(key, item => ({ ...item }))
+  expect(f.session.set).toHaveBeenCalledTimes(writes)
+  await worker.ledger.update(key, item => ({ ...item, nextDue: item.nextDue + 1 }))
+  expect(f.session.set).toHaveBeenCalledTimes(writes + 1)
 })

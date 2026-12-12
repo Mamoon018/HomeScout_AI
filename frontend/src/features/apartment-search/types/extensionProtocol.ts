@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { referenceSchema, startSchema } from './task'
+import { referenceSchema, reservationSchema, inputSchema } from './task'
 
 export const SESSION_INTENT_KEY = 'homescout.apartment.initiation.v1'
 export const MAX_ENVELOPE_BYTES = 256 * 1024
@@ -13,15 +13,25 @@ export const outcomeSchema = z.discriminatedUnion('ok', [
 ])
 const version = z.literal(1)
 export const inboundSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ protocol_version: version, kind: z.literal('initiate'), intent: startSchema }),
+  z.strictObject({ protocol_version: version, kind: z.literal('initiate'), intent: reservationSchema }),
   z.strictObject({ protocol_version: version, kind: z.literal('recover'), key: z.uuid(), resume: z.boolean() }),
-  z.strictObject({ protocol_version: version, kind: z.literal('received'), key: z.uuid(), task_id: z.uuid() }),
+  z.strictObject({ protocol_version: version, kind: z.literal('received'), key: z.uuid(), task_id: z.uuid(), confirmation: z.literal(true), input: inputSchema.extend({ target_sites: z.tuple([z.literal('https://www.apartments.com/')]) }) }),
 ])
+export const captureRecordSchema = z.strictObject({
+  task_id: z.uuid(), ss_id: z.uuid(), status: z.enum(['pending', 'capturing', 'completed', 'failed']),
+  target_site: z.literal('https://www.apartments.com/'), tab_id: z.number().int().optional(),
+  annotated_screenshot: z.string().startsWith('data:image/png;base64,').optional(),
+  compact_element_map_file: z.string(), error: z.string().optional(),
+})
+export type CaptureRecord = z.infer<typeof captureRecordSchema>
+export const captureDeliverySchema = z.strictObject({ protocol_version: version, kind: z.literal('capture'), key: z.uuid(), record: captureRecordSchema })
+export type CaptureDelivery = z.infer<typeof captureDeliverySchema>
+export const captureErrorSchema = z.strictObject({ protocol_version: version, kind: z.literal('capture_error'), key: z.uuid(), task_id: z.uuid(), error: z.string() })
 export const confirmationSchema = z.strictObject({ protocol_version: version, kind: z.literal('confirmation'), key: z.uuid(), outcome: outcomeSchema })
 export type BrowserEnvelope = z.infer<typeof inboundSchema>
 export type ConfirmationDelivery = z.infer<typeof confirmationSchema>
 export const recordSchema = z.strictObject({
-  intent: startSchema, origin: z.url(), tabId: z.number().int().nonnegative(),
+  intent: reservationSchema, origin: z.url(), tabId: z.number().int().nonnegative(),
   phase: z.enum(['accepted', 'submitting', 'uncertain', 'confirmed', 'rejected']),
   reference: referenceSchema.nullable(), received: z.boolean(), outcome: outcomeSchema.nullable(),
   submissions: z.number().int().min(0).max(4), deliveries: z.number().int().min(0).max(4),

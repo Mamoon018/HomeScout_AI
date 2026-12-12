@@ -2,6 +2,8 @@ import { ExtensionBoundaryError, validateEnvelope, type InitiationRecord, type B
 import type { TaskOutcome, TaskReference } from '../../frontend/src/features/apartment-search/types/task'
 import { createInitiationLedger, log, type Requester } from './initiationLedger'
 import { createTaskCreationClient } from './taskCreationClient'
+import { createExecutionStore, type ExecutionStore } from './executionStore'
+import { createTargetSiteExecution } from './targetSiteExecution'
 
 declare const __FRONTEND_ORIGINS__: string[]
 declare const __API_FACADE__: string
@@ -16,12 +18,23 @@ export function validateSender(sender: chrome.runtime.MessageSender | undefined,
 }
 
 /** Concrete composition root; exposed as a factory for deterministic Chrome API fixtures. */
-export function startExtension(api: typeof chrome, origins: string[], facade: string, fetcher: typeof fetch = fetch) {
+export function startExtension(api: typeof chrome, origins: string[], facade: string, fetcher: typeof fetch = fetch, executionStore: ExecutionStore = createExecutionStore()) {
   const ledger = createInitiationLedger(api.storage.session)
   const client = createTaskCreationClient(facade, fetcher)
   const connections = new Map<number, Requester>()
   const recipients = new Map<string, Requester>()
   const live = new Map<string, Promise<void>>()
+  const receiptWrites = new Map<string, Promise<void>>()
+  const execution = createTargetSiteExecution(api, executionStore, (input, record) => {
+    const binding = recipients.get(input.key)
+    if (binding && current(binding) && binding.origin === input.origin && binding.tabId === input.frontend_tab_id) {
+      try {
+        binding.port.postMessage({ protocol_version: 1, kind: 'capture', key: input.key, record })
+        log('frontend_capture_record_sent', input.key, { task_id: record.task_id, ss_id: record.ss_id, status: record.status, tab_id: binding.tabId })
+      }
+      catch { log('frontend_capture_record_send_failed', input.key, { task_id: record.task_id }, 'warn') }
+    } else log('frontend_capture_record_pending_no_connection', input.key, { task_id: record.task_id, ss_id: record.ss_id, status: record.status }, 'warn')
+  })
   let ready: Promise<void>
 
   async function awaitInitialization() {
@@ -36,13 +49,19 @@ export function startExtension(api: typeof chrome, origins: string[], facade: st
 
   function current(binding: Requester) { return connections.get(binding.tabId)?.port === binding.port }
   function send(binding: Requester, key: string, outcome: TaskOutcome<TaskReference>) {
-    if (!current(binding)) return
-    try { binding.port.postMessage({ protocol_version: 1, kind: 'confirmation', key, outcome }) }
-    catch { log('delivery_disconnected', key, { tab_id: binding.tabId }, 'warn') }
+    if (!current(binding)) { log('frontend_task_outcome_pending_no_connection', key, { tab_id: binding.tabId }, 'warn'); return }
+    try {
+      binding.port.postMessage({ protocol_version: 1, kind: 'confirmation', key, outcome })
+      log(outcome.ok ? 'frontend_task_confirmation_sent' : 'frontend_task_failure_sent', key, {
+        tab_id: binding.tabId, document_id: binding.documentId,
+        ...(outcome.ok ? { task_id: outcome.value.task_id } : { reason: outcome.error.kind, code: outcome.error.code }),
+      })
+    }
+    catch { log('frontend_task_outcome_send_failed', key, { tab_id: binding.tabId }, 'warn') }
   }
   function report(error: unknown, key: string, binding?: Requester) {
     const code = error instanceof ExtensionBoundaryError ? error.code : 'integration_failed'
-    log('failure', key, { code, stage: error instanceof ExtensionBoundaryError ? error.stage : 'worker' }, 'error')
+    log('extension_initiation_failed', key, { code, stage: error instanceof ExtensionBoundaryError ? error.stage : 'worker' }, 'error')
     if (binding) send(binding, key, { ok: false, error: { kind: code === 'idempotency_key_reused' || code === 'requester_mismatch' ? 'rejected' : 'unavailable', code } })
   }
   async function ensureRecoveryAlarm(record: InitiationRecord) {
@@ -71,8 +90,7 @@ export function startExtension(api: typeof chrome, origins: string[], facade: st
     }
     if (binding && current(binding)) {
       send(binding, key, record.outcome!)
-      log('confirmation_offered', key, { task_id: record.reference?.task_id, document_id: binding.documentId, tab_id: binding.tabId })
-    } else log('delivery_unavailable', key, { deliveries: record.deliveries }, 'warn')
+    } else log('frontend_task_outcome_pending_no_connection', key, { confirmation_delivery_attempts: record.deliveries }, 'warn')
     await schedule(record)
   }
   async function commitOutcome(key: string, outcome: TaskOutcome<TaskReference>) {
@@ -84,7 +102,7 @@ export function startExtension(api: typeof chrome, origins: string[], facade: st
       }
       const auth = outcome.error.kind === 'unauthenticated'
       const uncertain = ['network', 'timeout', 'unavailable', 'invalid_response'].includes(outcome.error.kind)
-      log('submission_unconfirmed', key, { reason: outcome.error.kind, submissions: record.submissions }, uncertain || auth ? 'warn' : 'info')
+      log(auth ? 'backend_task_creation_requires_sign_in' : uncertain ? 'backend_task_creation_outcome_unknown' : 'backend_task_creation_rejected', key, { reason: outcome.error.kind, code: outcome.error.code, backend_creation_attempts: record.submissions }, uncertain || auth ? 'warn' : 'info')
       return { ...record, outcome, phase: uncertain || auth ? 'uncertain' : 'rejected',
         recovery: auth || !uncertain ? 'suspended' : record.submissions >= 4 ? 'exhausted' : 'active', nextDue: Date.now() + delay(record.submissions) }
     })
@@ -114,10 +132,12 @@ export function startExtension(api: typeof chrome, origins: string[], facade: st
           if (item.submissions >= 4) throw new ExtensionBoundaryError('recovery_exhausted', 'submission')
           return { ...item, phase: 'submitting', submissions: item.submissions + 1 }
         })
-        log('http_dispatch', key, { operation: 'create' })
       })
       record = await commitOutcome(key, outcome)
-      if (record.reference) await offerConfirmation(key, true)
+      if (record.reference) {
+        log('backend_task_reference_saved_in_session_storage', key, { task_id: record.reference.task_id })
+        await offerConfirmation(key, true)
+      }
       else {
         const binding = recipients.get(key)
         if (binding) send(binding, key, outcome)
@@ -127,29 +147,53 @@ export function startExtension(api: typeof chrome, origins: string[], facade: st
     live.set(key, work)
     return work
   }
-  async function recordReceipt(key: string, taskId: string, binding: Requester) {
+  async function persistReceipt(message: Extract<BrowserEnvelope, { kind: 'received' }>, binding: Requester) {
+    const { key, task_id: taskId, input } = message
     if (!current(binding) || recipients.get(key)?.port !== binding.port) throw new ExtensionBoundaryError('receipt_mismatch', 'receipt')
-    const record = await ledger.update(key, item => {
-      if (item.origin !== binding.origin || item.tabId !== binding.tabId || item.reference?.task_id !== taskId) throw new ExtensionBoundaryError('receipt_mismatch', 'receipt')
-      return { ...item, received: true }
-    })
-    log('receipt_committed', key, { task_id: taskId, document_id: binding.documentId })
+    const saved = await ledger.get(key)
+    if (!saved || saved.origin !== binding.origin || saved.tabId !== binding.tabId || saved.reference?.task_id !== taskId) throw new ExtensionBoundaryError('receipt_mismatch', 'receipt')
+    log('frontend_task_id_receipt_received', key, { task_id: taskId, tab_id: binding.tabId })
+    const acceptance = await executionStore.acceptInput({ task_id: taskId, key, origin: binding.origin, frontend_tab_id: binding.tabId, input })
+    if (acceptance === 'conflict') throw new ExtensionBoundaryError('receipt_input_mismatch', 'receipt')
+    if (acceptance === 'stored') log('frontend_task_inputs_saved_in_indexeddb', key, { task_id: taskId, target_site: input.target_sites[0], store: 'task_inputs' })
+    let record = saved
+    if (!saved.received) {
+      // Persisted inputs must remain recoverable even if this worker stops before dispatch.
+      await api.alarms.create(`target-site:${taskId}`, { delayInMinutes: 1 })
+      record = await ledger.update(key, item => {
+        if (item.origin !== binding.origin || item.tabId !== binding.tabId || item.reference?.task_id !== taskId) throw new ExtensionBoundaryError('receipt_mismatch', 'receipt')
+        return { ...item, received: true }
+      })
+      log('frontend_task_id_receipt_saved', key, { task_id: taskId, document_id: binding.documentId })
+    } else log('frontend_task_id_receipt_already_saved', key, { task_id: taskId, document_id: binding.documentId })
     await schedule(record)
+  }
+  async function recordReceipt(message: Extract<BrowserEnvelope, { kind: 'received' }>, binding: Requester) {
+    const key = message.key
+    // Serialize only receipt validation/persistence. Browser execution has its own
+    // in-flight guard, and must remain recoverable even for an already-saved receipt.
+    const previous = receiptWrites.get(key) ?? Promise.resolve()
+    const work = previous.catch(() => undefined).then(() => persistReceipt(message, binding))
+    receiptWrites.set(key, work)
+    try { await work }
+    finally { if (receiptWrites.get(key) === work) receiptWrites.delete(key) }
+    await execution.onMessage({ type: 'target_site_received', task_id: message.task_id })
   }
   async function handleMessage(message: BrowserEnvelope, binding: Requester) {
     await awaitInitialization()
     if (!current(binding)) return
     const key = message.kind === 'initiate' ? message.intent.idempotency_key : message.key
-    if (message.kind === 'received') { await recordReceipt(key, message.task_id, binding); return }
+    if (message.kind === 'received') { await recordReceipt(message, binding); return }
+    log(message.kind === 'initiate' ? 'frontend_task_start_received' : 'frontend_task_recovery_requested', key, { tab_id: binding.tabId, ...(message.kind === 'recover' ? { retry_requested: message.resume } : {}) })
     let record = message.kind === 'initiate' ? await ledger.accept(message.intent, binding) : await ledger.get(key)
     if (!record) throw new ExtensionBoundaryError('record_not_found', 'recovery')
     if (!current(binding)) return
     if (record.origin !== binding.origin || record.tabId !== binding.tabId) throw new ExtensionBoundaryError('requester_mismatch', 'recovery')
     recipients.set(key, binding)
-    log('requester_bound', key, { tab_id: binding.tabId, document_id: binding.documentId })
+    log('frontend_connection_registered_for_task', key, { tab_id: binding.tabId, document_id: binding.documentId })
     if (message.kind === 'recover' && message.resume && !live.has(key) && record.recovery !== 'active' && record.phase !== 'rejected') {
       record = await ledger.update(key, item => ({ ...item, submissions: 0, deliveries: 0, recovery: 'active', nextDue: Date.now() + 60000 }))
-      log('explicit_resume', key, {}, 'warn')
+      log('frontend_task_retry_accepted', key, {}, 'warn')
     }
     // A reconnect attaches immediately to live work. No new request is started.
     if (live.has(key)) return
@@ -171,7 +215,7 @@ export function startExtension(api: typeof chrome, origins: string[], facade: st
       const key = record.intent.idempotency_key
       if (record.phase === 'submitting') {
         record = await ledger.update(key, item => ({ ...item, phase: 'uncertain', recovery: item.submissions >= 4 ? 'exhausted' : item.recovery }))
-        log('interrupted_submission', key, { submissions: record.submissions }, 'warn')
+        log('backend_task_creation_unconfirmed_after_worker_restart', key, { backend_creation_attempts: record.submissions }, 'warn')
       }
       try {
         if (record.received || record.recovery !== 'active') await api.alarms.clear(alarmName(key))
@@ -187,7 +231,14 @@ export function startExtension(api: typeof chrome, origins: string[], facade: st
       let message: BrowserEnvelope
       try { message = validateEnvelope(raw) } catch (error) { report(error, 'invalid'); port.disconnect(); return }
       const key = message.kind === 'initiate' ? message.intent.idempotency_key : message.key
-      void handleMessage(message, binding).catch(error => report(error, key, binding))
+      void handleMessage(message, binding).catch(error => {
+        if (message.kind === 'received') {
+          log('execution_failed', key, { task_id: message.task_id, code: error instanceof ExtensionBoundaryError ? error.code : 'execution_integration_failed' }, 'error')
+          if (current(binding)) {
+            try { binding.port.postMessage({ protocol_version: 1, kind: 'capture_error', key, task_id: message.task_id, error: 'Could not accept or capture the target website. Reload this page to retry the saved receipt.' }) } catch { /* Reconnection can recover persisted work. */ }
+          }
+        } else report(error, key, binding)
+      })
     })
     port.onDisconnect.addListener(() => {
       if (current(binding)) connections.delete(binding.tabId)
@@ -207,9 +258,9 @@ export function startExtension(api: typeof chrome, origins: string[], facade: st
     })().catch(error => report(error, key))
   })
   // Listener registration precedes asynchronous initialization. No onStartup restoration.
-  ready = reconcileRecovery()
+  ready = reconcileRecovery().then(() => execution.recover())
   void ready.catch(error => report(error, 'initialization'))
-  return { ready, ledger, dispatchInitiation, reconcileRecovery }
+  return { ready, ledger, dispatchInitiation, reconcileRecovery, executionStore }
 }
 
 if (typeof __API_FACADE__ !== 'undefined') startExtension(chrome, __FRONTEND_ORIGINS__, __API_FACADE__)

@@ -42,6 +42,11 @@ async def test_existing_authenticated_routes_use_fake_and_closed_wire_shapes():
         assert (await client.get(path + '/results')).status_code == 503
         assert (await client.post(path + '/extension', json={'status': 'working'})).status_code == 503
         assert (await client.post('/api/apartment-search/tasks', json={**body, 'extra': 1})).status_code == 422
+        reservation = {'idempotency_key': str(uuid4())}
+        reserved = await client.post('/api/apartment-search/tasks', json=reservation)
+        assert reserved.status_code == 202
+        assert (await client.post('/api/apartment-search/tasks', json=reservation)).json() == reserved.json()
+        assert (await client.post('/api/apartment-search/tasks', json={**reservation, 'input': body['input']})).status_code == 409
 
 
 @pytest.mark.asyncio

@@ -41,7 +41,7 @@ class ApartmentSearchCoordinator:
     async def start_task(self, user_id: UUID, request: StartTaskRequest) -> TaskReference:
         if self._analyze is None or self._closing:
             raise ProcessingUnavailableError("Analysis is not configured or is shutting down")
-        canonical = json.dumps(request.input.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        canonical = json.dumps(request.input.model_dump(mode="json") if request.input else None, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return await self._store.create_or_replay(user_id, request, hashlib.sha256(canonical.encode()).hexdigest())
 
     async def handle_extension_event(self, user_id: UUID, task_id: UUID, event: ExtensionEvent) -> ExtensionDirective:

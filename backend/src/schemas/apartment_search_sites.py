@@ -48,7 +48,8 @@ class TaskInputSnapshot(Contract):
 
 class StartTaskRequest(Contract):
     idempotency_key: UUID
-    input: TaskInputSnapshot
+    # Key-only reservation: the extension receives the brief with the task-ID receipt.
+    input: TaskInputSnapshot | None = None
 
 
 class TaskStatus(Contract):
@@ -89,7 +90,7 @@ class AnalysisHandoff(Contract):
     task_id: UUID
     user_id: UUID
     analysis_token: UUID
-    input_snapshot: TaskInputSnapshot
+    input_snapshot: TaskInputSnapshot | None
 
 
 class AnalysisOutcome(Contract):
@@ -118,7 +119,7 @@ class TaskRecord(TaskReference):
     user_id: UUID
     idempotency_key: UUID
     request_fingerprint: str
-    input_snapshot: TaskInputSnapshot
+    input_snapshot: TaskInputSnapshot | None
     created_at: datetime
     state_entered_at: datetime
     last_seen: datetime

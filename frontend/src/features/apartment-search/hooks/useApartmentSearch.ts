@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import * as apartmentApi from '@/features/apartment-search/api/apartmentSearchApi'
-import { SESSION_INTENT_KEY } from '@/features/apartment-search/types/extensionProtocol'
+import { SESSION_INTENT_KEY, type CaptureRecord } from '@/features/apartment-search/types/extensionProtocol'
 import { startSchema, inputSchema, isTerminal, referenceSchema, type ExtensionInitiationAdapter, type InitiationIntent, type TaskApi, type TaskFailure, type TaskInputSnapshot, type TaskOutcome, type TaskReference } from '@/features/apartment-search/types/task'
 import { compareSnapshot, initialTaskState, taskReducer, type TaskAction } from '@/features/apartment-search/utils/taskState'
 import { useTaskPolling, type PollingTarget } from '@/features/apartment-search/hooks/useTaskPolling'
@@ -20,6 +20,8 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
   const deadlineTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [target, setTarget] = useState<PollingTarget | null>(null)
   const [authSuspended, setAuthSuspended] = useState(false)
+  const [capture, setCapture] = useState<CaptureRecord | null>(null)
+  const [captureError, setCaptureError] = useState<string | null>(null)
   const send = useCallback((action: TaskAction) => {
     latest.current = taskReducer(latest.current, action)
     dispatch(action)
@@ -107,7 +109,9 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
       const parsed = referenceSchema.safeParse(result.value)
       if (!parsed.success) result = { ok: false, error: { kind: 'invalid_response' } }
       else {
-        acceptConfirmation(intent.idempotency_key, parsed.data, token)
+        // The real bridge also resolves this promise, but its subscription already
+        // adopted this delivery and sent its receipt. Promise-only adapters adopt here.
+        if (adapter?.confirmationDelivery !== 'subscription') acceptConfirmation(intent.idempotency_key, parsed.data, token)
         return
       }
     }
@@ -129,6 +133,12 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
 
   useEffect(() => {
     if (!adapter?.recover) return
+    const unsubscribeCapture = adapter.subscribeCapture?.(delivery => {
+      if (alive.current && delivery.key === latest.current.intent?.idempotency_key && delivery.record.task_id === latest.current.task?.task_id) { setCapture(delivery.record); setCaptureError(null) }
+    })
+    const unsubscribeCaptureError = adapter.subscribeCaptureError?.(delivery => {
+      if (alive.current && delivery.key === latest.current.intent?.idempotency_key && delivery.task_id === latest.current.task?.task_id) setCaptureError(delivery.error)
+    })
     const unsubscribe = adapter.subscribe?.(delivery => {
       if (!alive.current || latest.current.intent?.idempotency_key !== delivery.key) return
       if (delivery.outcome.ok) acceptConfirmation(delivery.key, delivery.outcome.value, generation.current)
@@ -158,7 +168,7 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
     } catch {
       send({ type: 'failure', error: { kind: 'unavailable', code: 'page_storage_failed' } })
     }
-    return () => { unsubscribe?.(); adapter.disconnect?.() }
+    return () => { unsubscribe?.(); unsubscribeCapture?.(); unsubscribeCaptureError?.(); adapter.disconnect?.() }
     // Lifecycle subscription uses refs; request/poll callbacks must not remount recovery.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adapter])
@@ -171,6 +181,8 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
     startGuard.current = true
     generation.current++
     setTarget(null)
+    setCapture(null)
+    setCaptureError(null)
     const intent = { idempotency_key: crypto.randomUUID(), input: parsed.data }
     send({ type: 'start', intent })
     if (adapter?.recover) {
@@ -227,7 +239,7 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
     }
   }, [api, send, acceptSnapshot, polling, failAuth])
 
-  return { state, start, retryInitiation, cancel,
+  return { state, capture, captureError, start, retryInitiation, cancel,
     canStart: !!adapter && state.operation !== 'starting' && state.uncertainty !== 'initiation' && (!state.task || isTerminal(state.task.state)),
     canCancel: !!state.task && !isTerminal(state.task.state) && state.operation !== 'cancelling',
     rotationEligible: polling.available && !state.updatesUnavailable && !!state.task && !isTerminal(state.task.state) }

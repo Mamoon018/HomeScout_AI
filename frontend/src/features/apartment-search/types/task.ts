@@ -16,20 +16,27 @@ const timestampSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.
 export const statusSchema = z.strictObject({ state: taskStateSchema, stage: boundedText(500).nullable(), updated_at: timestampSchema })
 export const referenceSchema = statusSchema.extend({ task_id: z.uuid() })
 export const startSchema = z.strictObject({ idempotency_key: z.uuid(), input: inputSchema })
+// Task reservation precedes delivery of the user's brief in the receipt.
+export const reservationSchema = z.strictObject({ idempotency_key: z.uuid(), input: inputSchema.optional() })
 export type TaskState = z.infer<typeof taskStateSchema>
 export type TaskInputSnapshot = z.infer<typeof inputSchema>
 export type StartTaskRequest = z.infer<typeof startSchema>
+export type TaskReservation = z.infer<typeof reservationSchema>
 export type TaskReference = z.infer<typeof referenceSchema>
 export type InitiationIntent = StartTaskRequest
 export type TaskFailure = { kind: 'network' | 'timeout' | 'unauthenticated' | 'rejected' | 'active_task' | 'already_ended' | 'not_found' | 'unavailable' | 'invalid_response' | 'extension_unavailable'; code?: string; taskId?: string }
 export type TaskOutcome<T> = { ok: true; value: T } | { ok: false; error: TaskFailure }
 export type ConfirmationDelivery = { key: string; outcome: TaskOutcome<TaskReference> }
 export type ExtensionInitiationAdapter = {
+  /** Successful confirmations are adopted by the subscription, not the request promise. */
+  confirmationDelivery?: 'subscription'
   initiate(intent: InitiationIntent): Promise<TaskOutcome<TaskReference>>
   recover?(intent: InitiationIntent, resume: boolean): Promise<TaskOutcome<TaskReference>>
   subscribe?(listener: (delivery: ConfirmationDelivery) => void): () => void
   acknowledge?(key: string, taskId: string): void
   disconnect?(): void
+  subscribeCapture?(listener: (event: import('./extensionProtocol').CaptureDelivery) => void): () => void
+  subscribeCaptureError?(listener: (event: { key: string; task_id: string; error: string }) => void): () => void
 }
 export type TaskApi = {
   getTaskStatus(taskId: string): Promise<TaskOutcome<TaskReference>>

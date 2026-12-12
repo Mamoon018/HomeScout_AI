@@ -17,7 +17,7 @@ const check = (condition, message) => { if (!condition) throw new Error(message)
 const manifest = JSON.parse(await readFile(resolve(extensionPath, 'manifest.json'), 'utf8'))
 const extensionId = manifest.key ? [...createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest().subarray(0, 16)].map(byte => byte.toString(16).padStart(2, '0')).join('').replace(/[0-9a-f]/g, c => String.fromCharCode(97 + parseInt(c, 16))) : null
 const seededText = args.includes('--sample') ? await new Promise(resolveInput => { let value = ''; process.stdin.on('data', chunk => { value += chunk }); process.stdin.on('end', () => resolveInput(value)) }) : ''
-const intent = seededText ? JSON.parse(seededText) : { idempotency_key: crypto.randomUUID(), input: { version: 1, requirements: 'A two-room apartment in Leipzig near a tram stop, with a balcony, under 1,300 euros warm rent.', target_sites: ['Sample Housing Leipzig'] } }
+const intent = seededText ? JSON.parse(seededText) : { idempotency_key: crypto.randomUUID(), input: { version: 1, requirements: 'A two-room apartment in New York near a subway, under $2,500 per month.', target_sites: ['https://www.apartments.com/'] } }
 const profile = resolve(root, '.tmp/extension-browser-profile')
 await mkdir(profile, { recursive: true })
 const context = await chromium.launchPersistentContext(profile, {

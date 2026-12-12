@@ -18,12 +18,13 @@
     "test": "vitest",
     "test:run": "vitest run",
     "build:extension": "tsc -p tsconfig.extension.json && vite build --config vite.extension.config.ts",
-    "test:extension": "vitest run src/test/apartment-search/extensionProtocol.test.ts src/test/apartment-search/extensionWorker.test.ts src/test/apartment-search/browserExtensionAdapter.test.ts"
+    "test:extension": "vitest run src/test/apartment-search/extensionProtocol.test.ts src/test/apartment-search/extensionWorker.test.ts src/test/apartment-search/browserExtensionAdapter.test.ts src/test/apartment-search/targetSiteExecution.test.ts src/test/apartment-search/annotatedScreenshot.test.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
     "@hookform/resolvers": "^5.9.1",
     "@marsidev/react-turnstile": "^1.6.0",
+    "@page-agent/page-controller": "1.12.4",
     "@supabase/supabase-js": "^2.112.3",
     "@tailwindcss/vite": "^4.3.3",
     "class-variance-authority": "^0.7.1",
@@ -50,6 +51,7 @@
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.4",
+    "esbuild": "^0.28.2",
     "eslint": "^10.8.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.3",

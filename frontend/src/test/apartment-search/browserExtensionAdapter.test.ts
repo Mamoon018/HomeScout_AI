@@ -11,13 +11,14 @@ it('keeps confirmations after waiter timeout, and sends receipt only when asked'
   const listener = vi.fn(); adapter.subscribe!(listener)
   const intent = { idempotency_key: '12345678-1234-4234-8234-123456789012', input: { version: 1 as const, requirements: 'Tram', target_sites: ['Site'] } }
   const promise = adapter.initiate(intent)
+  expect(postMessage).toHaveBeenLastCalledWith({ protocol_version: 1, kind: 'initiate', intent: { idempotency_key: intent.idempotency_key } })
   await vi.advanceTimersByTimeAsync(60000)
   expect(await promise).toEqual({ ok: false, error: { kind: 'timeout' } })
   const task = { task_id: '22345678-1234-4234-8234-123456789012', state: 'completed', stage: null, updated_at: '2026-12-08T12:00:00.123456Z' }
   onMessage({ protocol_version: 1, kind: 'confirmation', key: intent.idempotency_key, outcome: { ok: true, value: task } })
   expect(listener).toHaveBeenCalledOnce(); expect(postMessage).toHaveBeenCalledTimes(1)
   adapter.acknowledge!(intent.idempotency_key, task.task_id)
-  expect(postMessage).toHaveBeenLastCalledWith({ protocol_version: 1, kind: 'received', key: intent.idempotency_key, task_id: task.task_id })
+  expect(postMessage).toHaveBeenLastCalledWith({ protocol_version: 1, kind: 'received', key: intent.idempotency_key, task_id: task.task_id, confirmation: true, input: intent.input })
   adapter.disconnect!(); vi.useRealTimers()
 })
 it('returns unavailable without attempting direct HTTP when runtime is missing', async () => {

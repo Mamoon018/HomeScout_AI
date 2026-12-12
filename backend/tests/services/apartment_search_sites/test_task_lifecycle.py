@@ -152,6 +152,18 @@ def processor():
     return AsyncMock(return_value=AnalysisOutcome(kind="complete", results=TaskResults(listings=(), market_summary="test")))
 
 
+async def test_key_only_reservation_replays_without_fabricated_requirements():
+    store = MemoryStore()
+    coordinator = ApartmentSearchCoordinator(store, analyze=processor())
+    reservation = StartTaskRequest(idempotency_key=uuid4())
+    first = await coordinator.start_task(USER, reservation)
+    replay = await coordinator.start_task(USER, reservation)
+    assert first.task_id == replay.task_id
+    assert store.rows[first.task_id]["input_snapshot"] is None
+    with pytest.raises(TaskConflictError, match="Key changed"):
+        await coordinator.start_task(USER, request(reservation.idempotency_key))
+
+
 async def test_creation_replay_conflicts_concurrency_and_recovery():
     store = MemoryStore()
     a = ApartmentSearchCoordinator(store, analyze=processor())
