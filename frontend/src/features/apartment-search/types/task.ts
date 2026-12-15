@@ -37,6 +37,7 @@ export type ExtensionInitiationAdapter = {
   disconnect?(): void
   subscribeCapture?(listener: (event: import('./extensionProtocol').CaptureDelivery) => void): () => void
   subscribeCaptureError?(listener: (event: { key: string; task_id: string; error: string }) => void): () => void
+  subscribeAction?(listener: (event: import('./actionProtocol').ActionDelivery) => void): () => void
 }
 export type TaskApi = {
   getTaskStatus(taskId: string): Promise<TaskOutcome<TaskReference>>

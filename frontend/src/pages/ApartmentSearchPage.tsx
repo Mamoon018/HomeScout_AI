@@ -8,6 +8,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { SearchControls } from '@/features/apartment-search/components/search-controls'
 import { SearchProgress } from '@/features/apartment-search/components/search-progress'
 import { useApartmentSearch } from '@/features/apartment-search/hooks/useApartmentSearch'
+import { UIActionStatus } from '@/features/apartment-search/components/ui-action-status'
 import { useStageMessage } from '@/features/apartment-search/hooks/useStageMessage'
 import { inputSchema, isTerminal, type ExtensionInitiationAdapter, type TaskInputSnapshot } from '@/features/apartment-search/types/task'
 import { useUnauthenticatedRedirect } from '@/features/auth/hooks/useUnauthenticatedRedirect'
@@ -65,6 +66,7 @@ export function ApartmentSearchPage({ adapter, input, sampleInput }: ApartmentSe
           </Card>
           <Card className="shadow-Shadow-Subtle backdrop-blur-xl"><CardContent><SearchProgress state={state} message={message} /></CardContent></Card>
         </div>
+        <UIActionStatus delivery={controller.uiAction} />
         {state.task && adapter?.subscribeCapture && <Card>
           <CardHeader><CardTitle>Target website capture</CardTitle><CardDescription>The extension opens your selected website in a background tab.</CardDescription></CardHeader>
           <CardContent className="flex flex-col gap-4">

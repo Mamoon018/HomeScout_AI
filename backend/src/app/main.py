@@ -12,6 +12,9 @@ from fastapi.responses import JSONResponse
 
 from src.app.api.routes.amenity_search import router as amenity_search_router
 from src.app.api.routes.apartment_search_sites import router as apartment_search_router
+from src.app.api.routes.ui_agent_action import router as ui_agent_action_router
+from src.services.apartment_search_sites.action_channel import ActionChannel
+from src.services.apartment_search_sites.action_store import ApartmentActionStore
 from src.app.api.routes.auth import router as auth_router
 from src.app.api.routes.health_check import router as health_check_router
 from src.app.api.routes.specific_metric_resolution import (
@@ -68,6 +71,8 @@ async def lifespan(app: FastAPI):
     r2_coordinator: R2RunCoordinator | None = None
     r3_coordinator: R3RunCoordinator | None = None
     apartment_coordinator: ApartmentSearchCoordinator | None = None
+    action_channel = None
+    app.state.ui_agent_action_channel = None
     app.state.apartment_search_coordinator = None
     app.state.r1_run_coordinator = None
     app.state.r2_run_coordinator = None
@@ -84,6 +89,18 @@ async def lifespan(app: FastAPI):
                 analyze=simulate_analysis if settings.apartment_search_simulator_enabled else None,
             )
             app.state.apartment_search_coordinator = apartment_coordinator
+            if settings.apartment_ws_origins.strip():
+                action_channel = ActionChannel(
+                    ApartmentActionStore(db_client), app.state.access_token_verifier,
+                    apartment_coordinator.ui_agent_action,
+                    origins=[origin.strip() for origin in settings.apartment_ws_origins.split(',') if origin.strip()],
+                    auth_timeout=settings.apartment_ws_auth_timeout,
+                    ping_interval=settings.apartment_ws_ping_interval, pong_timeout=settings.apartment_ws_pong_timeout,
+                    header_limit=settings.apartment_ws_header_limit, image_limit=settings.apartment_ws_image_limit,
+                    map_limit=settings.apartment_ws_map_limit,
+                )
+                app.state.ui_agent_action_channel = action_channel
+                action_channel.start()
         r1_store = R1RunStore(db_client)
         app.state.r1_run_coordinator = create_r1_run_coordinator(
             interpretation,
@@ -147,7 +164,7 @@ async def lifespan(app: FastAPI):
         await asyncio.gather(
             *(
                 coordinator.shutdown()
-                for coordinator in (r2_coordinator, r3_coordinator, apartment_coordinator)
+                for coordinator in (r2_coordinator, r3_coordinator, apartment_coordinator, action_channel)
                 if coordinator is not None
             )
         )
@@ -188,6 +205,7 @@ app.middleware("http")(log_requests)
 app.include_router(health_check_router, tags=["Health"])
 app.include_router(auth_router, tags=["Auth"])
 app.include_router(apartment_search_router, tags=["Apartment Search"])
+app.include_router(ui_agent_action_router)
 app.include_router(welcome_router, tags=["User"])
 app.include_router(
     requirement_interpretation_router, tags=["Requirement Interpretation (R1)"]

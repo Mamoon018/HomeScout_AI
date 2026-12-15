@@ -40,3 +40,15 @@ class ResultsNotReadyError(TaskConflictError):
 class TaskResultError(ApartmentTaskError):
     code = "task_results_unavailable"
     http_status = 503
+
+
+class ActionProtocolError(Exception):
+    """Safe WebSocket reject reason; raw payloads are never exposed."""
+
+    def __init__(self, reason: str, *, task_id=None, ss_id=None):
+        super().__init__(reason)
+        self.reason, self.task_id, self.ss_id = reason, task_id, ss_id
+
+
+class ActionStoreError(Exception):
+    """A durable outcome could not be established."""

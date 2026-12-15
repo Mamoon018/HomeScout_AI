@@ -26,7 +26,7 @@ beforeEach(() => {
   vi.spyOn(console, 'info').mockImplementation(() => {})
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
-  vi.mocked(annotatedScreenshot).mockResolvedValue({ screenshot: 'data:image/png;base64,cG5n', elements: { ...identity, captureId: task_id, title: 'Apartments', header: '', footer: '', content: '[0]<button>Search</button>', viewport: { width: 800, height: 600, devicePixelRatio: 1 }, scope: 'Visible controls' } })
+  vi.mocked(annotatedScreenshot).mockResolvedValue({ screenshot: 'data:image/png;base64,cG5n', executionContextId: 1, elements: { ...identity, captureId: task_id, title: 'Apartments', header: '', footer: '', content: '[0]<button>Search</button>', viewport: { width: 800, height: 600, devicePixelRatio: 1 }, scope: 'Visible controls' } })
 })
 afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); vi.restoreAllMocks() })
 
@@ -75,7 +75,7 @@ it('reuses a persisted execution tab after a worker restart', async () => {
 })
 it('discards mismatched screenshot/map pairs and restores the debugger', async () => {
   const f = fixture(); await f.store.acceptInput(input)
-  vi.mocked(annotatedScreenshot).mockReset().mockResolvedValue({ screenshot: 'data:image/png;base64,cG5n', elements: { ...identity, timeOrigin: 2, captureId: task_id, title: '', header: '', content: '', footer: '', viewport: { width: 800, height: 600, devicePixelRatio: 1 }, scope: '' } })
+  vi.mocked(annotatedScreenshot).mockReset().mockResolvedValue({ screenshot: 'data:image/png;base64,cG5n', executionContextId: 1, elements: { ...identity, timeOrigin: 2, captureId: task_id, title: '', header: '', content: '', footer: '', viewport: { width: 800, height: 600, devicePixelRatio: 1 }, scope: '' } })
   const work = f.worker.onMessage({ type: 'target_site_received', task_id })
   await vi.runAllTimersAsync(); await work
   expect(await f.store.getCapture(task_id)).toMatchObject({ status: 'failed', error: expect.stringContaining('navigated') })

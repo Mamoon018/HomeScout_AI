@@ -4,6 +4,10 @@ import { createTaskCreationClient } from '../../../../browser-extension/src/task
 import { RECORD_PREFIX } from '../../../../browser-extension/src/initiationLedger'
 import { executionStoreFixture } from './executionStoreFixture'
 
+// Initiation/capture fixtures stop at the new transport handoff. Its network and
+// cleanup decisions are covered by actionTransport tests and the browser runner.
+vi.mock('../../../../browser-extension/src/actionTransport', () => ({ createActionTransport: () => ({ deliver: vi.fn(async () => {}), recover: vi.fn(async () => {}), stopped: new Set<string>() }) }))
+
 const key = '12345678-1234-4234-8234-123456789012'
 const task = { task_id: '22345678-1234-4234-8234-123456789012', state: 'collecting', stage: 'Collecting', updated_at: '2026-12-08T12:00:00.123456Z' }
 const intent = { idempotency_key: key, input: { version: 1 as const, requirements: 'Near a tram', target_sites: ['Site'] } }
@@ -242,7 +246,7 @@ it('persists concurrent identical receipts once and redelivers the saved capture
   expect(f.session.set).toHaveBeenCalledTimes(writes + 1)
   expect(f.executionStore.saveCapture).toHaveBeenCalledTimes(captureWrites)
   expect(reloaded.value.postMessage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'capture', record: expect.objectContaining({ ss_id: key, status: 'completed' }) }))
-  expect(fetcher).toHaveBeenCalledOnce()
+  expect((fetcher.mock.calls as unknown as [URL][]).filter(([url]) => url.pathname === '/api/apartment-search/tasks')).toHaveLength(1)
   expect(f.alarms.size).toBe(0)
 })
 

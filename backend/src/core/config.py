@@ -18,6 +18,13 @@ class Settings(BaseSettings):
     )
 
     supabase_url: str = Field(validation_alias="SUPABASE_URL")
+    apartment_ws_origins: str = Field(default="", validation_alias="APARTMENT_WS_ORIGINS")
+    apartment_ws_auth_timeout: float = Field(default=10, gt=0, le=30, validation_alias="APARTMENT_WS_AUTH_TIMEOUT")
+    apartment_ws_ping_interval: float = Field(default=20, gt=0, le=20, validation_alias="APARTMENT_WS_PING_INTERVAL")
+    apartment_ws_pong_timeout: float = Field(default=10, gt=0, le=20, validation_alias="APARTMENT_WS_PONG_TIMEOUT")
+    apartment_ws_header_limit: int = Field(default=65536, gt=0, le=65536, validation_alias="APARTMENT_WS_HEADER_LIMIT")
+    apartment_ws_image_limit: int = Field(default=8388608, gt=0, le=8388608, validation_alias="APARTMENT_WS_IMAGE_LIMIT")
+    apartment_ws_map_limit: int = Field(default=2097152, gt=0, le=2097152, validation_alias="APARTMENT_WS_MAP_LIMIT")
     supabase_publishable_key: str = Field(validation_alias="SUPABASE_PUBLISHABLE_KEY")
     apartment_search_simulator_enabled: bool = Field(
         default=False, validation_alias="APARTMENT_SEARCH_SIMULATOR_ENABLED",

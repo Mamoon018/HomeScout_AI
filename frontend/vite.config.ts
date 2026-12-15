@@ -82,12 +82,14 @@ export default defineConfig(({ mode }) => {
           }
         : undefined,
       proxy: {
+        '/api/apartment-search/ui-agent-action': { target: authApiProxy.target, ws: true, secure: false, changeOrigin: true },
         '/api': authApiProxy,
         '/auth/refresh': authApiProxy,
       },
     },
     preview: {
       proxy: {
+        '/api/apartment-search/ui-agent-action': { target: authApiProxy.target, ws: true, secure: false, changeOrigin: true },
         '/api': authApiProxy,
         '/auth/refresh': authApiProxy,
       },

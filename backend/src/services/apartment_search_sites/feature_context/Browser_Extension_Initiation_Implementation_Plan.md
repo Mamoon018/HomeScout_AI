@@ -1,5 +1,13 @@
 # Browser extension initiation implementation plan
 
+2026-12-13 integration: committed capture records now feed the original
+extension’s Flow-D/E/F WebSocket UI-action transport. Initiation HTTP contracts
+and retry accounting remain separate. The action transport owns durable ACK,
+binary resends, post-ACK resume, and task-scoped terminal cleanup. Capture
+metadata retains the original execution context and indexed element identity.
+See [WebSocket UI Agent Action implementation](WebSocket_UI_Agent_Action_Implementation_Plan.md).
+The older “Flow E” below names initiation recovery, not binary message exchange.
+
 2026-12-12 increment: the existing frontend now captures requirements and one selected site,
 reserves a task with the idempotency key alone, and delivers inputs with its task-ID receipt.
 The worker persists receipt inputs and a separate annotated screenshot/map record in IndexedDB.

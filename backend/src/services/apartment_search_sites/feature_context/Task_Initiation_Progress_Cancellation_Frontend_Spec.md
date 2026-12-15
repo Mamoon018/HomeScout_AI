@@ -2,6 +2,13 @@
 
 # Task initiation, cancellation, and progress: mechanisms and components
 
+2026-12-13 integration: the existing extension adapter and apartment-search hook
+also deliver and display UI-action acknowledgement/execution. Those events use
+the initiation key plus `(task_id, ss_id)` and do not overwrite HTTP task status.
+Late events for obsolete or terminal tasks are ignored. Terminal action cleanup
+also removes the frontend’s saved initiation intent to prevent automatic replay
+of cleared work. See [Flow-D/E/F implementation](WebSocket_UI_Agent_Action_Implementation_Plan.md).
+
 Status: finalized mechanism/component approach choices for the MVP frontend increment. Critical choices remain explicit implementation constraints.
 
 ## 1. Purpose and scope

@@ -5,11 +5,11 @@ import { log } from './initiationLedger'
 export const EXTENSION_HTTP_TIMEOUT_MS = 180000
 export function createTaskCreationClient(facade: string, fetcher: typeof fetch = fetch) {
   let refresh: Promise<TaskHttpResponse> | null = null
-  async function request(path: string, key: string, body?: TaskReservation): Promise<TaskHttpResponse> {
+  async function request(path: string, key: string, body?: unknown, timeoutMs = EXTENSION_HTTP_TIMEOUT_MS): Promise<TaskHttpResponse> {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), EXTENSION_HTTP_TIMEOUT_MS)
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
     const started = Date.now()
-    const eventPrefix = path === '/auth/refresh' ? 'backend_session_refresh' : 'backend_task_creation'
+    const eventPrefix = path === '/auth/refresh' ? 'backend_session_refresh' : path.endsWith('/extension') ? 'backend_task_progress' : 'backend_task_creation'
     try {
       log(`${eventPrefix}_request_sending`, key, { method: 'POST', endpoint: path, api_origin: facade })
       const response = await fetcher(new URL(path, facade), { method: 'POST', credentials: 'include', redirect: 'error', signal: controller.signal,
@@ -25,6 +25,20 @@ export function createTaskCreationClient(facade: string, fetcher: typeof fetch =
     } finally { clearTimeout(timer) }
   }
   return {
+    async refreshSession(key: string) {
+      refresh ??= request('/auth/refresh', key, undefined, 10000).finally(() => { refresh = null })
+      return (await refresh).ok
+    },
+    async reportWorking(taskId: string, key: string): Promise<'continue' | 'stop' | 'unavailable'> {
+      const path = `/api/apartment-search/tasks/${taskId}/extension`
+      let response = await request(path, key, { status: 'working', stage: 'Preparing UI action' }, 10000)
+      if (response.status === 401 && (response.data as { code?: string } | null)?.code === 'token_expired') {
+        refresh ??= request('/auth/refresh', key, undefined, 10000).finally(() => { refresh = null })
+        if ((await refresh).ok) response = await request(path, key, { status: 'working', stage: 'Preparing UI action' }, 10000)
+      }
+      const directive = (response.data as { directive?: string } | null)?.directive
+      return response.ok && directive === 'continue' ? 'continue' : response.ok && directive === 'stop' ? 'stop' : 'unavailable'
+    },
     async submitCreation(intent: TaskReservation, reservePost: () => Promise<void>): Promise<TaskOutcome<TaskReference>> {
       await reservePost()
       let response = await request('/api/apartment-search/tasks', intent.idempotency_key, intent)

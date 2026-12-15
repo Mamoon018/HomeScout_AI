@@ -4,6 +4,76 @@ Implements initiation capabilities 1–4, same-session initiation recovery, and 
 target-site capture. Backend task state remains authoritative. This increment captures the
 homepage; capture status and backend search status are displayed separately.
 
+## WebSocket UI action (Flow-D/E/F)
+
+The original worker sends its committed screenshot/map pair to
+`wss://<EXTENSION_API_FACADE>/api/apartment-search/ui-agent-action`. HTTP task
+creation, progress, cancellation, and polling keep their existing contracts.
+
+Before enabling it, apply
+`backend/supabase/migrations/20261213000000_create_apartment_ui_actions.sql`,
+then set `APARTMENT_WS_ORIGINS` to the exact allowed extension origin, for example
+`chrome-extension://knnihcjinceagnfebfklokndgkceajfl`. An empty allowlist leaves
+the backend HTTP-only. The existing real task service and service-role database
+client are required. The older fake task service has no durable action storage.
+The existing task-creation processing-availability setting is unchanged.
+
+The worker reads only the facade’s HttpOnly access-token cookie using its
+`cookies` permission and authenticates in the first WSS message. Credentials
+never pass through the frontend bridge, capture storage, or diagnostic logs.
+Ownership is verified before registration. The server sends an immediate ping
+and then one every 20 seconds, requiring a matching pong within 10 seconds.
+
+An upload contains a four-byte big-endian header length, UTF-8 JSON header, PNG
+bytes, and JSON map bytes. `(task_id, ss_id)` is the sole action identity.
+PostgreSQL commits `Pending` before ACK. Matching retries receive ACK again;
+changed data using the same identity is rejected. The dummy response becomes
+ready after 30 seconds and is saved as `Completed` before delivery through the
+task’s current connection.
+
+Before ACK, the worker makes at most three attempts, with 8 and 16 seconds
+between attempts and a 30-second ACK deadline. Counters survive worker restart.
+After ACK, large upload files are released and reconnection uses `resume`.
+Acknowledged files are not uploaded again. Result recovery also has a finite
+three-attempt budget. Exhaustion, rejection, or a terminal task error stops the
+work, clears that task’s IndexedDB and initiation-session records, and reports
+the error. Other tasks are not deleted.
+
+Only the fixed `type` action is supported. The executor verifies the original
+capture, execution context, document, tab, and editable element, then replaces
+its text using the original PageController index. It does not reindex the page
+or choose another element when index `8` is unavailable. Execution receipts use
+the task/screenshot pair. An interrupted browser effect is reported as uncertain
+and is not blindly repeated. Backend action completion is separate from browser
+execution and overall apartment-search completion.
+
+### Live sample
+
+Install the extra driver using `python -m pip install -r tests_live/requirements.txt`
+from `backend/` with its virtual environment active. The existing isolated
+Playwright installation under `.tmp/apartment-search-tools/` and local HTTPS
+certificates under `backend/certs/` are also required.
+
+Set `APARTMENT_ACTION_TEST_DSN` to a disposable loopback PostgreSQL database
+named `homescout_*`, then run from `backend/`:
+
+`python -m src.services.deep_search.feature_sample_runs.apartment_ui_action_sample_run`
+
+The runner seeds post-initiation/capture fixture state, builds isolated sample
+outputs, and runs the packaged original extension against the real frontend,
+WebSocket channel, JWT verifier, and PostgreSQL functions. It disconnects after
+ACK and verifies one upload, resumed delivery, actual typing, and frontend
+display. It does not invoke earlier initiation/capture workflows or contact the
+hosted Supabase project. A sample-only bounded SQL adapter replaces hosted
+PostgREST; production continues using async Supabase. Seeded rows are removed
+afterward. The Windows sample uses a Selector loop for local TLS; subprocess
+waiting and sample SQL I/O run on workers.
+
+Run the database checks separately with
+`python -m pytest tests_live/test_apartment_ui_action.py -q` from `backend/`.
+The same disposable DSN is required. Reapplication checks retain existing rows
+and verify constraints and privileges.
+
 ## Build and configure
 
 From `frontend/`, run `npm ci`, then `npm run build:extension`.

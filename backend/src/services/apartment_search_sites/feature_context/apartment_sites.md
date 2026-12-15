@@ -599,8 +599,7 @@ NFR-B6: Bounded waiting: The frontend must wait up to one minute for task confir
 | **NFR-B7: Verified receipt** | Mark delivery acknowledged only when the acknowledgement matches the initiation and intended frontend recipient. Sending a message alone must not count as confirmed receipt. |
 
 
-
-Flow-C:
+### Flow-C:
 
 **Service worker**
 - If inactive, it must wake up when the receipt arrives.
@@ -620,3 +619,270 @@ Flow-C:
 **To confirm**
 - **Task-ID:** who generates it, the frontend or another component?
 - **Status:** what are its allowed values?
+
+
+
+### Flow-D — Establish an authenticated WebSocket connection, verify task ownership, and maintain connection health**
+
+**Functional Requirements:**
+
+Extension use the WebSocket connection setup to send the WebSocket connection request to the Server
+Server confirms switching of protocols of the connection.
+After confirmation that connection has been established, extension needs to get the access token authenticated
+If server is unable to verify tokens then it will drop the connection.
+However, even after the authentication, the ownership check of the task needs to be there for every incoming message.
+It is responsible for checking if the task belongs to the user or not
+For the first time, it needs to request the DB for info about task ownership for given task id
+After it received the task-id and user id, it needs to store that in the memory.
+For succeeding messages, it will check use in-memory info to implement ownership check
+After the ownership check passes, connections[task_id] = websocket adds the entry (or replaces an older connection);The map is for finding a task's live connection: when the server later has something to send, it uses connections.get(task_id), and if none exists, the message stays pending until the client reconnects.
+Edge case: Removal of the connection and its task will happen when heartbeat for any connection timeout. It shows that connection is no more valid.
+The Server endpoint immediately starts sending "ping" message to the extension and extension is supposed to respond with "pong". In case the server ping time out then it needs to remove the connection from the connection map.
+
+**Non-Functional:**
+
+Server needs to have the WebSocket setup ready to accept the connection setup request from the extension
+Server does not need to accept any message until connection is authenticated.
+Extension needs to define the "type" to route every message to its relevant handlers
+Extension needs to define the pong handler for responding to the pong message from the server
+Server needs to send the heartbeat ping message after every 20 seconds
+Extension needs to share the access tokens in a message in a secure manner
+Therefore server needs to ensure that every task message is sent to the connection that is in the map at the moment of sending for that task.
+We have to maintain the connection map because everytime connection establish we have to make entry for it (only after auth and ownership verification). If entry for any connection already implemented then succeeding receiving messages will not require to duplicate entry in connection map.
+
+
+The extension opens a secure WebSocket connection to the backend’s UI Agent Action endpoint. The backend verifies the extension’s origin, authenticates the user, confirms task ownership, and registers the connection. It then starts the ping/pong heartbeat used to detect unavailable connections.
+
+```text
+EXTENSION                                      BACKEND
+    |                                              |
+    |------ Open secure WebSocket connection ----->|
+    |                                              | Check extension Origin
+    |<----- Accept protocol upgrade ---------------|
+    |                                              |
+    |------ Authentication message --------------->|
+    |       task_id + access_token                 |
+    |                                              | Verify access token
+    |                                              | Identify user
+    |                                              | Check task ownership
+    |                                              | Check task is active
+    |                                              |
+    |                                              | Register connection:
+    |                                              | connections[task_id]
+    |<----- ready ---------------------------------|
+    |                                              |
+    |<----- First ping ----------------------------|
+    |------ Matching pong ------------------------>|
+    |                                              |
+    |       Flow-E upload can now begin            |
+    |                                              |
+    |<----- Next ping, approximately 20s later -----|
+    |------ Matching pong within 10s ------------->|
+    |                                              |
+    |           Repeat while connected             |
+```
+
+**Connection endpoint**
+
+```text
+wss://<configured-facade>/api/apartment-search/ui-agent-action
+```
+
+In your current setup, the facade is `localhost:5173`, which proxies the connection to the backend.
+
+**Authentication and ownership**
+
+1. Before accepting the WebSocket upgrade, the backend checks that the request’s `Origin` exactly matches an allowed `chrome-extension://<extension-id>` origin.
+2. After the upgrade, the extension sends its authentication message:
+
+   ```json
+   {
+     "type": "auth",
+     "task_id": "<task ID>",
+     "access_token": "<access token>"
+   }
+   ```
+
+3. The backend requires authentication within **10 seconds**, verifies the token, and obtains the user ID.
+4. It queries PostgreSQL to confirm that the task belongs to that user and is in an eligible state: `collecting` or `waiting_for_user`.
+5. The verified user/task association is retained for that connection. Subsequent task-bearing messages must match the connection’s task binding. Application messages are not processed before authentication succeeds.
+
+**Connection registration**
+
+After verification, the backend stores the live connection:
+
+```text
+connections[task_id] = connection
+```
+
+If that task already has a connection, the backend registers the new one and closes the previous one. Cleanup of the old connection cannot remove the replacement.
+
+The backend sends:
+
+```json
+{
+  "type": "ready",
+  "task_id": "<task ID>",
+  "connection_id": "<connection ID>"
+}
+```
+
+When delivering later messages, it resolves the task’s **current mapped connection**.
+
+**Heartbeat**
+
+The backend immediately sends a JSON application message:
+
+```json
+{
+  "type": "ping",
+  "task_id": "<task ID>",
+  "ping_id": "<unique ping ID>"
+}
+```
+
+The extension replies:
+
+```json
+{
+  "type": "pong",
+  "task_id": "<same task ID>",
+  "ping_id": "<same ping ID>"
+}
+```
+
+By default, the backend repeats this approximately every **20 seconds** and requires each matching pong within **10 seconds**. The first ping prompts the extension to reply and begin Flow-E; later pings maintain liveness.
+
+**Disconnection and cleanup**
+
+| Condition | Backend behavior |
+|---|---|
+| Origin is not allowed | Refuse the connection |
+| Authentication or ownership verification fails | Reject and close |
+| Matching pong does not arrive in time | Close with `PONG_TIMEOUT` |
+| Authentication expires | Close with `AUTH_EXPIRED` |
+| Extension closes the socket | Detect disconnection and unregister |
+| A newer connection replaces this one | Close the old connection |
+
+Unregistering removes the live connection entry and logs `apartment.connection_removed`. **It does not delete the persisted task or accepted action data.** Heartbeat work is stopped when the connection ends.
+
+
+---
+# 3. Communication between Extension & Backend Endpoint (Done)
+## Scenario of communication
+
+### Flow-E — Reliable message exchange between extension and backend
+
+**Functional Requirements**
+
+Message creation: the extension packs one binary message containing a 4-byte header length, a JSON header, the screenshot bytes and the element map bytes, in that order.
+Header content: it includes type, task_id, ss_id, image_size, element_map_size, and the user requirements and target site.
+Interpretation: the server reads the header length, parses the header, then separates the two files using their sizes.
+Acknowledgement: Server endpoint acknowledges the message
+The workflow of the endpoint is supposed to be this: The order save(PostgreSQL) → ACK (message sent to client only after saving in DB is confirmed) → task matters (for now we will just stick with the message that gives action but it will be dummy response because we have not defined the UI Agent as of now), because an ACK is a promise that the data is safely stored.
+The extension treats the server as unavailable if the connection closes or no ACK arrives within 30 seconds.
+It then reconnects and resends, waiting, 8 and 16 seconds between attempts.
+After 3 failed attempts, it stops, keeps the message data and shows the user an error. When it shows user an error it also clears the IndexedDB.
+Before ACK (saving fails): the server sends no ACK, and returns type: "error" with task_id, ss_id, reason: "SAVE_FAILED" and retryable: true. The extension resends, within the same 3-attempt limit.
+After ACK (task fails): the server marks the record failed and returns type: "error" with reason: "TASK_FAILED". The extension does not resend the data; it shows the user the error. It clears the indexedDB error as well.
+A rejected message is not saved, acknowledged or processed.
+The server returns type: "reject" and reason, plus task_id and ss_id. The extension does not resend it unchanged, and reports the error. It clears the IndexedDB storage as well.
+
+**Non-Functional Requirements**
+
+Reliability: the extension keeps the message data until it's acknowledged, and resends it after reconnecting.
+Idempotency: a resent task_id + ss-id is acknowledged again but not stored or processed twice.
+Validation: the server rejects a message with missing fields, invalid JSON or sizes that don't match the bytes received.
+
+
+After Flow-D establishes an authenticated, task-bound WebSocket connection, the extension responds to the first backend ping with a pong and sends the captured task message. The backend validates and durably stores the message before acknowledging it. The acknowledgement transfers responsibility for retaining and processing that submission to the backend.
+
+```text
+EXTENSION                                      BACKEND
+    |                                              |
+    |<---------------- First ping -----------------|
+    |----------------- Pong ---------------------->|
+    |                                              |
+    | Compile captured task message                |
+    |---------------- Binary action message ------>|
+    |                                              | Decode and validate
+    |                                              | Check task binding
+    |                                              | Save Pending in PostgreSQL
+    |<---------------- ACK ------------------------|
+    |                                              |
+    | Persist acknowledgement locally              | Continue with Flow-F:
+    | Release large upload payloads                | generate and save action
+    |                                              |
+    |<---------------- Action response ------------|
+    | Validate and attempt browser execution       |
+    | Report execution outcome to frontend         |
+    | Close WebSocket                              |
+```
+
+**Message structure**
+
+The extension sends one binary WebSocket message:
+
+```text
+[4-byte header length]
+[UTF-8 JSON header]
+[Annotated screenshot PNG bytes]
+[Element map JSON bytes]
+```
+
+The header contains:
+
+```json
+{
+  "type": "action",
+  "task_id": "<task ID>",
+  "ss_id": "<screenshot ID>",
+  "image_size": 12345,
+  "element_map_size": 6789,
+  "requirements": "<user requirements>",
+  "target_site": "https://www.apartments.com/"
+}
+```
+
+The pair `(task_id, ss_id)` identifies the submission.
+
+**Acknowledgement and recovery rules**
+
+1. The backend validates the message and commits a `Pending` record before sending `ack`. **ACK confirms durable acceptance; it does not confirm analysis or browser execution.**
+2. Before ACK, the extension retains the upload data. It allows three delivery attempts total, with waits of 8 and 16 seconds between attempts and a 30-second ACK deadline after sending.
+3. Repeated submissions with the same identity and identical content receive ACK again without creating another record. Changed content under the same identity is rejected.
+4. After ACK, the extension releases the large upload payloads. If communication fails while awaiting the result, it reconnects and sends `resume`, rather than uploading the files again. Result recovery also has a bounded three-attempt budget.
+5. Subsequent ping/pong exchanges maintain the connection; they do not trigger another upload.
+
+**Error handling**
+
+| Condition | Backend response | Extension behavior |
+|---|---|---|
+| Storage fails before ACK | `error: SAVE_FAILED`, retryable | Retry within the upload budget |
+| Message is rejected | `reject` with reason | Stop and report the error |
+| Backend processing fails after acceptance | `error: TASK_FAILED` | Stop without reuploading |
+| Delivery/recovery attempts exhausted | No further attempt | Report error and clear task-specific local data |
+
+The action response and browser execution belong to the Flow-F continuation. **Currently, the extension reports execution success or failure to the frontend, then closes the socket; it does not send an execution-result message back to the backend.** Consequently, backend action status `Completed` means the action response was generated and stored—not that the extension successfully performed it.
+---
+
+
+# 4. UI Agent Action Definition
+
+## Scenarios
+### Flow-F -- UI Agent Action endpoint:###
+
+This endpoint is supposed to receive the websocket and it needs to accept the connection request from the extension for developing websocket connection. In every message, we will have a "type" field which represents the hanlder of the endpoint that needs to be passed on the input params. In the previous Flow-E, we have defined how it will act on the data that "action" handler will receive, save --> acknowledge --> ui agent (dummy action response message), its final message will be sent to the extension on the same connection. However, before sending the message it we need to check if the connection is alive or not from the connectionn map.
+1. For this, we need to add a table in the database using migration, that table is supposed to be used for UI Agent Action feature. It will be used as a source of truth for the progress of the task and completion of the task.
+
+**Functional requirements:**
+1. It needs to interpret the data from the binary data to JSON data.
+2. For the files that are part of the data they will also be stored in the PostgreSQL. SS in the form of bytea and element map file in the form of the JSON. After datapoint like task-id, ss-id, user requirements, target site in normal format.
+3. Additionally, while saving the data in DB we need to add field "Status". At the time of saving before acknowledgement status will be "Pending". Allowed values will be Pending, Failure, and Completed.
+4. After that, acknowledgement message will be sent to the extension.
+5. For now, we have not defined the UI Agent so, we will just use a function that will give the dummy response in the correct format which extension can convert into its action. It will be this "action will be type, 'Apartment in new York city with rent under 2500 dollars', id number can be 8." we need to format it so that it can be acceptable for extension.
+6. Extension executes the action and displays it on the frontend. That's it for now.
+
+**Non functional requirements:**
+1. It needs to asynchronously send acnknowledgement and initialize the UI Agent which will generate dummy response.
+2. Function needs to provide dummy response after 30 seconds of wait.

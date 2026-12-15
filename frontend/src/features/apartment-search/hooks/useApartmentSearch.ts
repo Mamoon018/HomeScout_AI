@@ -4,6 +4,7 @@ import { SESSION_INTENT_KEY, type CaptureRecord } from '@/features/apartment-sea
 import { startSchema, inputSchema, isTerminal, referenceSchema, type ExtensionInitiationAdapter, type InitiationIntent, type TaskApi, type TaskFailure, type TaskInputSnapshot, type TaskOutcome, type TaskReference } from '@/features/apartment-search/types/task'
 import { compareSnapshot, initialTaskState, taskReducer, type TaskAction } from '@/features/apartment-search/utils/taskState'
 import { useTaskPolling, type PollingTarget } from '@/features/apartment-search/hooks/useTaskPolling'
+import type { ActionDelivery } from '../types/actionProtocol'
 
 type Options = { adapter?: ExtensionInitiationAdapter; api?: TaskApi; onUnauthenticated?: () => void; initiationTimeoutMs?: number }
 const uncertainCreation = (error: TaskFailure) => ['network', 'timeout', 'unavailable', 'invalid_response'].includes(error.kind)
@@ -22,6 +23,7 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
   const [authSuspended, setAuthSuspended] = useState(false)
   const [capture, setCapture] = useState<CaptureRecord | null>(null)
   const [captureError, setCaptureError] = useState<string | null>(null)
+  const [uiAction, setUIAction] = useState<ActionDelivery | null>(null)
   const send = useCallback((action: TaskAction) => {
     latest.current = taskReducer(latest.current, action)
     dispatch(action)
@@ -139,6 +141,15 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
     const unsubscribeCaptureError = adapter.subscribeCaptureError?.(delivery => {
       if (alive.current && delivery.key === latest.current.intent?.idempotency_key && delivery.task_id === latest.current.task?.task_id) setCaptureError(delivery.error)
     })
+    const unsubscribeAction = adapter.subscribeAction?.(delivery => {
+      if (!alive.current || delivery.key !== latest.current.intent?.idempotency_key || delivery.task_id !== latest.current.task?.task_id || isTerminal(latest.current.task.state)) return
+      setUIAction(delivery)
+      if (delivery.terminal) {
+        try { sessionStorage.removeItem(SESSION_INTENT_KEY) }
+        catch { setCaptureError('Could not clear this page’s saved recovery state.') }
+        setCapture(null)
+      }
+    })
     const unsubscribe = adapter.subscribe?.(delivery => {
       if (!alive.current || latest.current.intent?.idempotency_key !== delivery.key) return
       if (delivery.outcome.ok) acceptConfirmation(delivery.key, delivery.outcome.value, generation.current)
@@ -168,7 +179,7 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
     } catch {
       send({ type: 'failure', error: { kind: 'unavailable', code: 'page_storage_failed' } })
     }
-    return () => { unsubscribe?.(); unsubscribeCapture?.(); unsubscribeCaptureError?.(); adapter.disconnect?.() }
+    return () => { unsubscribe?.(); unsubscribeCapture?.(); unsubscribeCaptureError?.(); unsubscribeAction?.(); adapter.disconnect?.() }
     // Lifecycle subscription uses refs; request/poll callbacks must not remount recovery.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adapter])
@@ -183,6 +194,7 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
     setTarget(null)
     setCapture(null)
     setCaptureError(null)
+    setUIAction(null)
     const intent = { idempotency_key: crypto.randomUUID(), input: parsed.data }
     send({ type: 'start', intent })
     if (adapter?.recover) {
@@ -239,7 +251,7 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
     }
   }, [api, send, acceptSnapshot, polling, failAuth])
 
-  return { state, capture, captureError, start, retryInitiation, cancel,
+  return { state, capture, captureError, uiAction, start, retryInitiation, cancel,
     canStart: !!adapter && state.operation !== 'starting' && state.uncertainty !== 'initiation' && (!state.task || isTerminal(state.task.state)),
     canCancel: !!state.task && !isTerminal(state.task.state) && state.operation !== 'cancelling',
     rotationEligible: polling.available && !state.updatesUnavailable && !!state.task && !isTerminal(state.task.state) }

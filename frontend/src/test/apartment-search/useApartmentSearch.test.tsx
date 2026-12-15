@@ -217,3 +217,23 @@ it('bounds equal-timestamp reconciliation and preserves confirmed history', asyn
   expect(result.current.state.occurrences).toHaveLength(1)
   expect(result.current.state.updatesUnavailable).toBe(true)
 })
+
+it('displays correlated UI actions without completing the HTTP task and clears terminal recovery intent', async () => {
+  sessionStorage.clear()
+  const bridge = browserBridge()
+  const { result, unmount } = renderHook(() => useApartmentSearch({ adapter: bridge.adapter, api: statusApi() }))
+  let starting!: Promise<void>
+  act(() => { starting = result.current.start(apartmentInput) })
+  const key = result.current.state.intent!.idempotency_key
+  await act(async () => { bridge.ports[0].message({ protocol_version: 1, kind: 'confirmation', key, outcome: ok(task) }); await starting })
+  const delivery = { protocol_version: 1, kind: 'ui_action', key, task_id: task.task_id, ss_id: crypto.randomUUID(), status: 'executed' }
+  await act(async () => bridge.ports[0].message({ ...delivery, task_id: crypto.randomUUID() }))
+  expect(result.current.uiAction).toBeNull()
+  await act(async () => bridge.ports[0].message(delivery))
+  expect(result.current.uiAction?.status).toBe('executed')
+  expect(result.current.state.task).toEqual(task)
+  await act(async () => bridge.ports[0].message({ ...delivery, status: 'failed', terminal: true, reason: 'TASK_FAILED' }))
+  expect(sessionStorage.getItem('homescout.apartment.initiation.v1')).toBeNull()
+  expect(result.current.state.task?.state).toBe('collecting')
+  unmount()
+})

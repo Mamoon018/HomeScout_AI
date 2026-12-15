@@ -97,6 +97,7 @@ export function createTargetSiteExecution(api: typeof chrome, store: ExecutionSt
       if (after.url !== identity.url || after.timeOrigin !== identity.timeOrigin || capture.elements.url !== after.url || capture.elements.timeOrigin !== after.timeOrigin) throw new Error('Page navigated during capture; screenshot/map pair discarded')
       trace('annotated_screenshot_captured')
       record = { ...record, status: 'completed', annotated_screenshot: capture.screenshot,
+        capture_identity: { captureId: capture.elements.captureId, url: capture.elements.url, timeOrigin: capture.elements.timeOrigin, executionContextId: capture.executionContextId },
         compact_element_map: compactMapFile(capture.elements, record) }
       trace('compact_element_map_created', { file_name: record.compact_element_map_file, bytes: record.compact_element_map!.size })
     } catch (error) {

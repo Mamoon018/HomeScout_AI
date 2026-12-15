@@ -8,6 +8,8 @@ backend/certs/
 .tmp/apartment-search-tools/
 .tmp/extension-browser-profile/
 .tmp/extension-config.json
+browser-extension/dist-ui-action-sample/
+.tmp/ui-action-frontend/
 
 # Local AI-tool folders (kept on disk, not shared)
 .agents/

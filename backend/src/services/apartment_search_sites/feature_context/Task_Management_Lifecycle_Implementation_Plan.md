@@ -1,5 +1,14 @@
 # Task Management & Task Lifecycle: Revised Implementation Plan
 
+2026-12-13 integration: the additive `apartment_ui_actions` table tracks
+`Pending`, `Failure`, and `Completed` for one task/screenshot exchange. These
+states do not replace the parent task lifecycle. The original extension reports
+real ongoing work through the existing HTTP `working` event and checks its
+directive before browser execution. Pongs establish transport liveness only.
+The dummy UI action does not emit `done` or start Agent Analysis. Existing task
+triggers and lifecycle RPCs are unchanged. See
+[WebSocket UI Agent Action](WebSocket_UI_Agent_Action_Implementation_Plan.md).
+
 Status: proposed build plan. Creating this document does not authorize or execute application implementation.
 
 Frontend follow-on: [Task Initiation and Display implementation](Task_Initiation_Display_Implementation_Plan.md) reuses the existing lifecycle routes, schemas, authentication, and coordinator dependency. Its explicit `APARTMENT_SEARCH_FAKE_ENABLED` mode selects process-local records and does not replace the default persisted coordinator. This differs from `APARTMENT_SEARCH_SIMULATOR_ENABLED`, which supplies simulated analysis to real persistence. Result retrieval and real extension execution are not part of that frontend increment.

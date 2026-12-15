@@ -1,12 +1,14 @@
 /// <reference types="chrome" />
 import { confirmationSchema, captureDeliverySchema, captureErrorSchema, type CaptureDelivery } from '../types/extensionProtocol'
 import type { ConfirmationDelivery, ExtensionInitiationAdapter, InitiationIntent, TaskOutcome, TaskReference } from '../types/task'
+import { actionDeliverySchema, type ActionDelivery } from '../types/actionProtocol'
 
 /** A port is a delivery channel, never task ownership or proof of creation. */
 export function createBrowserExtensionAdapter(extensionId: string, runtime = globalThis.chrome?.runtime): ExtensionInitiationAdapter {
   let port: chrome.runtime.Port | null = null
   const listeners = new Set<(delivery: ConfirmationDelivery) => void>()
   const captureListeners = new Set<(delivery: CaptureDelivery) => void>()
+  const actionListeners = new Set<(delivery: ActionDelivery) => void>()
   const captureErrorListeners = new Set<(delivery: { key: string; task_id: string; error: string }) => void>()
   const pending = new Map<string, { resolve: (outcome: TaskOutcome<TaskReference>) => void; timer: ReturnType<typeof setTimeout> }>()
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
@@ -27,6 +29,14 @@ export function createBrowserExtensionAdapter(extensionId: string, runtime = glo
     port = connected
     connected.onMessage.addListener(raw => {
       if (port !== connected) return
+      const action = actionDeliverySchema.safeParse(raw)
+      if (action.success) {
+        if (action.data.key === lastIntent?.idempotency_key) {
+          for (const listener of actionListeners) listener(action.data)
+          if (action.data.terminal) lastIntent = null
+        }
+        return
+      }
       const captureError = captureErrorSchema.safeParse(raw)
       if (captureError.success) {
         if (captureError.data.key === lastIntent?.idempotency_key) for (const listener of captureErrorListeners) listener(captureError.data)
@@ -90,6 +100,7 @@ export function createBrowserExtensionAdapter(extensionId: string, runtime = glo
     },
     subscribe(listener) { disposed = false; listeners.add(listener); return () => { listeners.delete(listener) } },
     subscribeCapture(listener) { captureListeners.add(listener); return () => { captureListeners.delete(listener) } },
+    subscribeAction(listener) { actionListeners.add(listener); return () => { actionListeners.delete(listener) } },
     subscribeCaptureError(listener) { captureErrorListeners.add(listener); return () => { captureErrorListeners.delete(listener) } },
     acknowledge(key, taskId) {
       if (key !== lastIntent?.idempotency_key) return

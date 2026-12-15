@@ -14,6 +14,7 @@ from src.schemas.apartment_search_sites import (
     StartTaskRequest, TaskReference, TaskResults, TaskStatus,
 )
 from src.services.apartment_search_sites.task_store import ApartmentTaskStore
+from src.services.apartment_search_sites.ui_agent_action import UIAgentAction
 
 logger = logging.getLogger(APARTMENT_SEARCH_LOGGER_NAME)
 SHUTDOWN_TIMEOUT_SECONDS = 12.0
@@ -30,6 +31,7 @@ class _Execution:
 class ApartmentSearchCoordinator:
     def __init__(self, store: ApartmentTaskStore, *, analyze: AnalysisCallable | None = None):
         self._store = store
+        self.ui_agent_action = UIAgentAction()
         self._analyze = analyze
         self._tasks: dict[UUID, _Execution] = {}
         self._closing = False

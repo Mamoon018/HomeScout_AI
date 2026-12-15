@@ -1,5 +1,14 @@
 # Browser Task Execution: initiation and confirmation specification
 
+Integration update (2026-12-13): the original extension now implements the
+subsequent capture-to-WebSocket UI-action exchange described in
+[Flow-D/E/F implementation](WebSocket_UI_Agent_Action_Implementation_Plan.md).
+The deferred action/screenshot-loop statements below describe the earlier
+initiation scope. This increment adds one delayed dummy text action, not an
+agent analysis workflow. Initiation and action retries retain separate budgets.
+The access token is read by the trusted worker and sent only in the first WSS
+authentication message; it remains absent from the webpage bridge.
+
 Status: implemented initiation MVP; real-browser validation recorded in Browser_Extension_Initiation_Implementation_Plan.md. Repository inspected 2026-12-08. Method: [process-flow skill](../../../../../skills/process_flow_of_feature.md). Context: [Apartment Search](apartment_sites.md), [lifecycle plan](Task_Management_Lifecycle_Implementation_Plan.md), [frontend specification](Task_Initiation_Progress_Cancellation_Frontend_Spec.md), and [implemented frontend plan](Task_Initiation_Display_Implementation_Plan.md). Source code takes precedence over older planning statements about current behavior.
 
 ## Purpose and current scope
