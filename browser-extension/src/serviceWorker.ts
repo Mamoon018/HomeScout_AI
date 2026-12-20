@@ -6,6 +6,7 @@ import { createExecutionStore, type ExecutionStore } from './executionStore'
 import { createTargetSiteExecution } from './targetSiteExecution'
 import { createActionTransport } from './actionTransport'
 import { createUIActionExecution } from './uiActionExecution'
+import { createWorkflowRunner } from './workflowRunner'
 
 declare const __FRONTEND_ORIGINS__: string[]
 declare const __API_FACADE__: string
@@ -27,8 +28,12 @@ export function startExtension(api: typeof chrome, origins: string[], facade: st
   const recipients = new Map<string, Requester>()
   const live = new Map<string, Promise<void>>()
   const receiptWrites = new Map<string, Promise<void>>()
+  let workflow: ReturnType<typeof createWorkflowRunner>
   const actionExecution = createUIActionExecution(api, executionStore, async (id, key) => await client.reportWorking(id, key) === 'continue')
-  const actionTransport = createActionTransport(api, executionStore, facade, client, actionExecution.execute, (input, event) => {
+  const actionTransport = createActionTransport(api, executionStore, facade, client, async action => {
+    await workflow.prepare(action)
+    return actionExecution.execute(action)
+  }, (input, event) => {
     const binding = recipients.get(input.key)
     if (binding && current(binding) && binding.origin === input.origin && binding.tabId === input.frontend_tab_id) {
       try { binding.port.postMessage(event) }
@@ -36,7 +41,7 @@ export function startExtension(api: typeof chrome, origins: string[], facade: st
     } else log('frontend_action_delivery_pending', input.key, { task_id: input.task_id, ss_id: event.ss_id, status: event.status }, 'warn')
   })
   const execution = createTargetSiteExecution(api, executionStore, (input, record) => {
-    if (record.status === 'completed') void actionTransport.deliver(record.task_id).catch(() => {})
+    if (record.status === 'completed') void workflow.run(record.task_id).catch(() => {})
     const binding = recipients.get(input.key)
     if (binding && current(binding) && binding.origin === input.origin && binding.tabId === input.frontend_tab_id) {
       try {
@@ -45,6 +50,13 @@ export function startExtension(api: typeof chrome, origins: string[], facade: st
       }
       catch { log('frontend_capture_record_send_failed', input.key, { task_id: record.task_id }, 'warn') }
     } else log('frontend_capture_record_pending_no_connection', input.key, { task_id: record.task_id, ss_id: record.ss_id, status: record.status }, 'warn')
+  })
+  workflow = createWorkflowRunner(api, executionStore, client, execution, actionTransport, (input, reason, failed) => {
+    void executionStore.getCapture(input.task_id).then(record => {
+      const binding = recipients.get(input.key)
+      if (binding && current(binding)) binding.port.postMessage({ protocol_version: 1, kind: 'ui_action', key: input.key,
+        task_id: input.task_id, ss_id: record?.ss_id ?? crypto.randomUUID(), status: failed ? 'failed' : 'executed', reason: reason.slice(0, 200), terminal: failed })
+    }).catch(() => {})
   })
   let ready: Promise<void>
 
@@ -270,7 +282,7 @@ export function startExtension(api: typeof chrome, origins: string[], facade: st
     })().catch(error => report(error, key))
   })
   // Listener registration precedes asynchronous initialization. No onStartup restoration.
-  ready = reconcileRecovery().then(() => execution.recover()).then(() => actionTransport.recover())
+  ready = reconcileRecovery().then(() => execution.recover()).then(() => workflow.recover())
   void ready.catch(error => report(error, 'initialization'))
   return { ready, ledger, dispatchInitiation, reconcileRecovery, executionStore, actionTransport }
 }

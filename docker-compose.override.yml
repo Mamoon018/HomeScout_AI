@@ -16,4 +16,4 @@ services:
       WATCHFILES_FORCE_POLLING: "true"
       # Local apartment UI testing uses dummy progression with normal account authentication.
       APARTMENT_SEARCH_FAKE_ENABLED: "false"
-      APARTMENT_SEARCH_FAKE_SCENARIO: "happy"
+      APARTMENT_SEARCH_FAKE_SCENARIO: 

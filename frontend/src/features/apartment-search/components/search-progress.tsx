@@ -19,7 +19,7 @@ export function SearchProgress({ state, message }: Props) {
         </p>
       </div>
       {state.updatesUnavailable && <p role="status" className="text-sm text-muted-foreground">Updates temporarily unavailable</p>}
-      {state.occurrences.length > 0 && <ol aria-label="Observed search stages" className="flex flex-col gap-0">
+      {state.occurrences.length > 0 && <ol aria-label="Observed search stages" className="flex max-h-64 flex-col gap-0 overflow-y-auto">
         {state.occurrences.map((entry, index) => {
           const Icon = entry.status === 'completed' ? CheckIcon : entry.status === 'stopped' ? SquareIcon : entry.status === 'interrupted' ? PauseIcon : CircleIcon
           return <li key={entry.key} className="relative flex gap-4 pb-7 last:pb-0" aria-current={entry.status === 'current' ? 'step' : undefined}>

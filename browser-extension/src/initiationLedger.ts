@@ -38,7 +38,8 @@ const communicationMessages: Record<string, string> = {
   extension_initiation_failed: 'Extension could not process task initiation or recovery; see the stage and code fields.',
 }
 export function log(event: string, key: string, fields: Record<string, unknown> = {}, level: 'info' | 'warn' | 'error' = 'info') {
-  console[level](JSON.stringify({ event: `apartment.extension.${event}`, ...(communicationMessages[event] ? { message: communicationMessages[event] } : {}), idempotency_key: key, ...fields }))
+  console[level](JSON.stringify({ event: `apartment.extension.${event}`, timestamp: new Date().toISOString(), trace_id: fields.task_id ?? key,
+    ...(communicationMessages[event] ? { message: communicationMessages[event] } : {}), ...(key !== fields.task_id ? { idempotency_key: key } : {}), ...fields }))
 }
 
 /** One worker-owned writer. Network operations never run inside this queue. */

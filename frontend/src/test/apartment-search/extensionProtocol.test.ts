@@ -21,3 +21,10 @@ it('rejects partial persisted confirmation', () => {
   expect(recordSchema.safeParse({ intent, origin: 'https://localhost:5173', tabId: 1, phase: 'confirmed', reference: null, received: true,
     outcome: null, submissions: 1, deliveries: 0, nextDue: 0, recovery: 'active' }).success).toBe(false)
 })
+
+it('accepts one WG-Gesucht target in the task receipt', () => {
+  const receipt = { protocol_version: 1, kind: 'received', key: intent.idempotency_key, task_id: intent.idempotency_key, confirmation: true,
+    input: { ...intent.input, target_sites: ['https://www.wg-gesucht.de/'] } }
+  expect(validateEnvelope(receipt)).toEqual(receipt)
+  expect(() => validateEnvelope({ ...receipt, input: { ...receipt.input, target_sites: ['https://www.wg-gesucht.de/', 'https://www.apartments.com/'] } })).toThrow()
+})

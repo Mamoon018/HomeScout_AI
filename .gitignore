@@ -6,8 +6,11 @@ dist
 backend/certs/
 .playwright-mcp/
 .tmp/apartment-search-tools/
+.tmp/queue-sql-tools/
 .tmp/extension-browser-profile/
 .tmp/extension-config.json
+.tmp/background-probe-profile/
+browser-extension/dist-background-probe/
 browser-extension/dist-ui-action-sample/
 .tmp/ui-action-frontend/
 

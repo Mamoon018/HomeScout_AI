@@ -7,6 +7,7 @@ import { executionStoreFixture } from './executionStoreFixture'
 // Initiation/capture fixtures stop at the new transport handoff. Its network and
 // cleanup decisions are covered by actionTransport tests and the browser runner.
 vi.mock('../../../../browser-extension/src/actionTransport', () => ({ createActionTransport: () => ({ deliver: vi.fn(async () => {}), recover: vi.fn(async () => {}), stopped: new Set<string>() }) }))
+vi.mock('../../../../browser-extension/src/workflowRunner', () => ({ createWorkflowRunner: () => ({ run: vi.fn(async () => {}), prepare: vi.fn(async () => {}), recover: vi.fn(async () => {}) }) }))
 
 const key = '12345678-1234-4234-8234-123456789012'
 const task = { task_id: '22345678-1234-4234-8234-123456789012', state: 'collecting', stage: 'Collecting', updated_at: '2026-12-08T12:00:00.123456Z' }

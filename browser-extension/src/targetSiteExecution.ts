@@ -2,21 +2,24 @@ import { annotatedScreenshot } from './annotatedScreenshot'
 import { captureForFrontend, compactMapFile, type ExecutionInput, type ExecutionStore } from './executionStore'
 import { log } from './initiationLedger'
 import type { CaptureRecord } from '../../frontend/src/features/apartment-search/types/extensionProtocol'
+import { workflowInput, resultFilterSignature } from './queueDiscovery'
+import { TARGET_SITES } from '../../frontend/src/features/apartment-search/types/targetSite'
 
 export type TargetSiteReceived = { type: 'target_site_received'; task_id: string }
 const recoveryAlarm = (id: string) => `target-site:${id}`
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 // Re-evaluated every poll: controls may be replaced during hydration.
-export const captureReadinessExpression = `(() => {
+const readinessExpression = (allowStatic: boolean) => `(() => {
   const controls = Array.from(document.querySelectorAll('input:not([type=hidden]), textarea, button, a[href], [contenteditable=true], [role=searchbox]'))
     .filter(node => { const r = node.getBoundingClientRect(); const s = getComputedStyle(node); return !node.disabled && !node.readOnly && node.getAttribute('aria-disabled') !== 'true' && r.width > 0 && r.height > 0 && s.visibility === 'visible' && s.display !== 'none'; });
-  if (location.href === 'about:blank' || document.readyState !== 'complete' || !document.body?.innerText.trim() || !controls.length) return null;
+  if (location.href === 'about:blank' || document.readyState !== 'complete' || !document.body?.innerText.trim() || (!${allowStatic} && !controls.length)) return null;
   globalThis.__homeScoutReadiness ??= { ids: new WeakMap(), next: 0 };
   const state = globalThis.__homeScoutReadiness;
   const items = controls.slice(0, 100).map(node => { if (!state.ids.has(node)) state.ids.set(node, ++state.next); const r = node.getBoundingClientRect(); return [state.ids.get(node), Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; });
   return { url: location.href, timeOrigin: performance.timeOrigin, signature: JSON.stringify(items) };
 })()`
+export const captureReadinessExpression = readinessExpression(false)
 
 export function createTargetSiteExecution(api: typeof chrome, store: ExecutionStore, deliver: (input: ExecutionInput, record: CaptureRecord) => void) {
   const live = new Map<string, Promise<void>>()
@@ -30,7 +33,9 @@ export function createTargetSiteExecution(api: typeof chrome, store: ExecutionSt
       log('capture_redelivered', input.key, { task_id: taskId, ss_id: record.ss_id, status: record.status, tab_id: record.tab_id })
       deliver(input, captureForFrontend(record)); return
     }
-    record ??= { task_id: taskId, ss_id: crypto.randomUUID(), status: 'pending', target_site: 'https://www.apartments.com/', compact_element_map_file: '' }
+    const targetSite = TARGET_SITES.find(site => site === input.input.target_sites[0])
+    if (!targetSite || input.input.target_sites.length !== 1) throw new Error('UNSUPPORTED_TARGET_SITE')
+    record ??= { task_id: taskId, ss_id: crypto.randomUUID(), status: 'pending', target_site: targetSite, compact_element_map_file: '' }
     record.compact_element_map_file = `${record.ss_id}.elements.json`
     let attached = false
     let tabId = record.tab_id
@@ -76,10 +81,12 @@ export function createTargetSiteExecution(api: typeof chrome, store: ExecutionSt
       let readinessError = ''
       const deadline = Date.now() + 45000
       stage = 'wait_for_controls'
+      // Subsequent turns must be able to observe static zero-results or error pages too.
+      const readiness = readinessExpression(Boolean((await store.getWorkflow(taskId))?.last_action))
       trace('page_readiness_waiting', { timeout_ms: 45000, stability_ms: 1000 })
       for (;;) {
         let next: Identity | null = null
-        try { next = await evaluate(captureReadinessExpression); readinessError = '' } catch (error) { readinessError = error instanceof Error ? error.message : String(error) }
+        try { next = await evaluate(readiness); readinessError = '' } catch (error) { readinessError = error instanceof Error ? error.message : String(error) }
         if (!next || JSON.stringify(next) !== JSON.stringify(identity)) stableSince = Date.now()
         identity = next
         if (identity && Date.now() - stableSince >= 1000) break
@@ -92,11 +99,19 @@ export function createTargetSiteExecution(api: typeof chrome, store: ExecutionSt
       trace('page_controls_ready')
       stage = 'annotated_capture'
       trace('annotated_capture_started')
-      const capture = await annotatedScreenshot(api, tabId)
+      const capture = await annotatedScreenshot(api, tabId, { task_id: taskId, ss_id: record.ss_id })
       const after = await evaluate<{ url: string; timeOrigin: number }>('({ url: location.href, timeOrigin: performance.timeOrigin })')
       if (after.url !== identity.url || after.timeOrigin !== identity.timeOrigin || capture.elements.url !== after.url || capture.elements.timeOrigin !== after.timeOrigin) throw new Error('Page navigated during capture; screenshot/map pair discarded')
+      const workflow = await store.getWorkflow(taskId)
+      const filter_signature = resultFilterSignature(capture.elements.url)
+      if (workflow?.phase === 'queue_discovery' && workflow.filter_signature && workflow.filter_signature !== filter_signature) throw new Error('Search filters changed during discovery; queue coverage is incomplete')
       trace('annotated_screenshot_captured')
       record = { ...record, status: 'completed', annotated_screenshot: capture.screenshot,
+        workflow: workflowInput(await store.updateWorkflow(taskId, state => ({ ...state,
+          visited_urls: state.visited_urls.includes(capture.elements.url) ? state.visited_urls : [...state.visited_urls, capture.elements.url] }))),
+        listing_links: capture.elements.listing_links ?? [],
+        page_loading: capture.elements.loading ?? false,
+        filter_signature,
         capture_identity: { captureId: capture.elements.captureId, url: capture.elements.url, timeOrigin: capture.elements.timeOrigin, executionContextId: capture.executionContextId },
         compact_element_map: compactMapFile(capture.elements, record) }
       trace('compact_element_map_created', { file_name: record.compact_element_map_file, bytes: record.compact_element_map!.size })
@@ -136,6 +151,13 @@ export function createTargetSiteExecution(api: typeof chrome, store: ExecutionSt
   })
   return {
     onMessage,
+    async nextTurn(taskId: string) {
+      const current = await store.getCapture(taskId)
+      if (!current || current.tab_id === undefined) throw new Error('EXECUTION_TAB_MISSING')
+      await store.saveCapture({ task_id: taskId, ss_id: crypto.randomUUID(), target_site: current.target_site,
+        tab_id: current.tab_id, status: 'pending', compact_element_map_file: '' })
+      await onMessage({ type: 'target_site_received', task_id: taskId })
+    },
     async recover() {
       for (const input of await store.allInputs()) {
         const record = await store.getCapture(input.task_id)

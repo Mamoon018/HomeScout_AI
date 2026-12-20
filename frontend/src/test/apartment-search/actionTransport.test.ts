@@ -46,6 +46,20 @@ async function fixture() {
 beforeEach(() => { vi.useFakeTimers(); vi.spyOn(console, 'info').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {}); vi.spyOn(console, 'error').mockImplementation(() => {}) })
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
+it.each([
+  { action: 'click', element_id: 0 }, { action: 'select', element_id: 0, value: 'studio' },
+  { action: 'press', element_id: 0, key: 'Enter' }, { action: 'scroll', direction: 'down', pixels: 500 },
+  { action: 'navigate', url: 'https://www.apartments.com/new-york-ny/' }, { action: 'back' },
+])('delivers nullable $action responses through transport and the frontend contract', async fields => {
+  const f = await fixture(); const work = f.transport.deliver(task_id); await flush()
+  const socket = f.sockets[0]; socket.open(); socket.ping(); await flush()
+  socket.receive({ type: 'ack', task_id, ss_id }); await flush()
+  const message = { type: 'action', task_id, ss_id, element_id: null, text: null, value: null, key: null, direction: null, pixels: null, url: null, ...fields }
+  socket.receive(message); await work
+  expect(f.execute).toHaveBeenCalledWith(message)
+  expect(actionDeliverySchema.parse(f.display.mock.calls.at(-1)?.[1])).toMatchObject({ status: 'executed', action: message })
+})
+
 it('packs UTF-8 byte lengths and the original files without exposing tokens', async () => {
   const frame = await packAction(input, capture)
   const size = new DataView(frame).getUint32(0, false)

@@ -25,5 +25,26 @@ it('composes the existing theme, confirms cancellation, and never fetches result
 it('does not silently enable a mock adapter outside development composition', () => {
   render(<MemoryRouter><ApartmentSearchPage /></MemoryRouter>)
   expect(screen.getByRole('button', { name: 'Start Search' })).toBeDisabled()
-  expect(screen.getByText(/extension connection are ready/)).toBeInTheDocument()
+  expect(screen.getByText(/extension connection is not configured/)).toBeInTheDocument()
+})
+
+it('enables search after typing and submits only the selected site', async () => {
+  const initiate = vi.fn(async () => ({ ok: false as const, error: { kind: 'extension_unavailable' as const } }))
+  render(<MemoryRouter><ApartmentSearchPage adapter={{ initiate }} /></MemoryRouter>)
+  expect(screen.getByRole('button', { name: 'Start Search' })).toBeDisabled()
+  expect(screen.getByText('Enter your apartment requirements to enable search.')).toBeInTheDocument()
+  expect(screen.getByRole('radio', { name: 'Apartments.com' })).toBeChecked()
+  fireEvent.click(screen.getByRole('radio', { name: 'WG-Gesucht' }))
+  expect(screen.getByRole('radio', { name: 'Apartments.com' })).not.toBeChecked()
+  fireEvent.change(screen.getByLabelText('Your requirements'), { target: { value: 'Shared apartment in Berlin under €1000' } })
+  expect(screen.getByRole('button', { name: 'Start Search' })).toBeEnabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Start Search' }))
+  await waitFor(() => expect(initiate).toHaveBeenCalledOnce())
+  expect(initiate.mock.calls[0]).toEqual([expect.objectContaining({ input: { version: 1, requirements: 'Shared apartment in Berlin under €1000', target_sites: ['https://www.wg-gesucht.de/'] } })])
+  await screen.findByText(/extension could not be reached/)
+})
+
+it('preserves a prepared WG-Gesucht selection', () => {
+  render(<MemoryRouter><ApartmentSearchPage input={{ ...apartmentInput, target_sites: ['https://www.wg-gesucht.de/'] }} /></MemoryRouter>)
+  expect(screen.getByRole('radio', { name: 'WG-Gesucht' })).toBeChecked()
 })

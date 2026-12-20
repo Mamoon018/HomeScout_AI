@@ -8,11 +8,12 @@ import { Textarea } from '@/components/ui/textarea'
 import { SearchControls } from '@/features/apartment-search/components/search-controls'
 import { SearchProgress } from '@/features/apartment-search/components/search-progress'
 import { useApartmentSearch } from '@/features/apartment-search/hooks/useApartmentSearch'
-import { UIActionStatus } from '@/features/apartment-search/components/ui-action-status'
+import { UIAgentSteps } from '@/features/apartment-search/components/ui-agent-steps'
 import { useStageMessage } from '@/features/apartment-search/hooks/useStageMessage'
 import { inputSchema, isTerminal, type ExtensionInitiationAdapter, type TaskInputSnapshot } from '@/features/apartment-search/types/task'
 import { useUnauthenticatedRedirect } from '@/features/auth/hooks/useUnauthenticatedRedirect'
 import { useDocumentClasses } from '@/lib/useDocumentClasses'
+import { TARGET_SITE_OPTIONS, TARGET_SITES, type TargetSite } from '@/features/apartment-search/types/targetSite'
 
 export type ApartmentSearchPageProps = { adapter?: ExtensionInitiationAdapter; input?: TaskInputSnapshot; sampleInput?: boolean }
 const THEME = ['theme-olive']
@@ -29,11 +30,12 @@ export function ApartmentSearchPage({ adapter, input, sampleInput }: ApartmentSe
   const controller = useApartmentSearch({ adapter, onUnauthenticated })
   const { state } = controller
   const [requirements, setRequirements] = useState(input?.requirements ?? '')
-  const [selectedSite, setSelectedSite] = useState('https://www.apartments.com/')
+  const [selectedSite, setSelectedSite] = useState<TargetSite>(
+    TARGET_SITES.find(site => site === input?.target_sites[0]) ?? TARGET_SITES[0],
+  )
   const locked = state.operation === 'starting' || state.uncertainty === 'initiation' || (!!state.task && !isTerminal(state.task.state))
   const draft: TaskInputSnapshot = { version: 1, requirements, target_sites: [selectedSite] }
   const valid = inputSchema.safeParse(draft).success && !!selectedSite
-  const capture = controller.capture
   const occurrence = state.occurrences.at(-1)
   const message = useStageMessage({ taskId: state.task?.task_id ?? null, occurrence: occurrence?.key ?? null, stage: occurrence?.stage ?? null, eligible: controller.rotationEligible })
   return (
@@ -54,7 +56,7 @@ export function ApartmentSearchPage({ adapter, input, sampleInput }: ApartmentSe
             <CardContent className="flex flex-col gap-6">
               <FieldGroup>
                 <FieldSet disabled={locked}><FieldLegend>Target website</FieldLegend>
-                  <Field orientation="horizontal"><input id="apartments-site" type="radio" name="target-site" value="https://www.apartments.com/" checked={selectedSite === 'https://www.apartments.com/'} onChange={event => setSelectedSite(event.target.value)} /><FieldLabel htmlFor="apartments-site">Apartments.com</FieldLabel></Field>
+                  {TARGET_SITE_OPTIONS.map(site => <Field key={site.value} orientation="horizontal"><input id={site.id} type="radio" name="target-site" value={site.value} checked={(locked ? state.intent?.input.target_sites[0] ?? selectedSite : selectedSite) === site.value} onChange={() => setSelectedSite(site.value)} /><FieldLabel htmlFor={site.id}>{site.label}</FieldLabel></Field>)}
                 </FieldSet>
                 <Field><FieldLabel htmlFor="apartment-requirements">Your requirements</FieldLabel>
                   <Textarea id="apartment-requirements" rows={6} readOnly={locked} value={locked ? (state.intent?.input.requirements ?? requirements) : requirements} onChange={event => setRequirements(event.target.value)} placeholder="Describe your location, budget, rooms, and other needs" />
@@ -62,26 +64,13 @@ export function ApartmentSearchPage({ adapter, input, sampleInput }: ApartmentSe
               </FieldGroup>
             </CardContent>
             <CardFooter><SearchControls state={state} canStart={controller.canStart && valid} canCancel={controller.canCancel}
-              onStart={() => { if (valid) void controller.start(draft) }} onRetry={() => void controller.retryInitiation()} onCancel={() => void controller.cancel()} unavailable={!adapter || !valid} /></CardFooter>
+              onStart={() => { if (valid) void controller.start(draft) }} onRetry={() => void controller.retryInitiation()} onCancel={() => void controller.cancel()} unavailable={!adapter ? 'extension' : !valid ? 'requirements' : undefined} /></CardFooter>
           </Card>
           <Card className="shadow-Shadow-Subtle backdrop-blur-xl"><CardContent><SearchProgress state={state} message={message} /></CardContent></Card>
         </div>
-        <UIActionStatus delivery={controller.uiAction} />
-        {state.task && adapter?.subscribeCapture && <Card>
-          <CardHeader><CardTitle>Target website capture</CardTitle><CardDescription>The extension opens your selected website in a background tab.</CardDescription></CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <dl className="grid gap-2 sm:grid-cols-2">
-              <div><dt>Task-ID</dt><dd className="break-all">{state.task.task_id}</dd></div>
-              <div><dt>SS-ID</dt><dd className="break-all">{capture?.ss_id ?? 'Pending'}</dd></div>
-              <div><dt>Status</dt><dd role="status">{capture?.status ?? 'Waiting for receipt'}</dd></div>
-              <div><dt>Target site</dt><dd>{capture?.target_site ?? state.intent?.input.target_sites[0]}</dd></div>
-              <div><dt>Compact element map file</dt><dd className="break-all">{capture?.compact_element_map_file ?? 'Pending'}</dd></div>
-            </dl>
-            {capture?.error && <p role="alert">{capture.error}</p>}
-            {controller.captureError && <p role="alert">{controller.captureError}</p>}
-            {capture?.annotated_screenshot && <img src={capture.annotated_screenshot} alt="Annotated target website with numbered interactive elements" className="w-full rounded-lg" />}
-          </CardContent>
-        </Card>}
+        {state.task && adapter?.subscribeCapture && <UIAgentSteps trace={controller.uiAgentTrace}
+          progress={controller.uiAction?.reason ?? state.task.stage} error={controller.captureError}
+          taskEnded={isTerminal(state.task.state) || !!controller.uiAction?.terminal} />}
       </main>
     </div>
   )

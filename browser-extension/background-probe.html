@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HomeScout background action test</title>
+  <style>
+    [hidden] { display: none !important; }
+    body { font: 16px/1.5 system-ui, sans-serif; color: #233021; background: #f5f5ee; max-width: 1000px; margin: 40px auto; padding: 0 24px; }
+    button, a { font: inherit; } button { padding: 12px 20px; cursor: pointer; } button:disabled { cursor: wait; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 16px; background: white; border: 1px solid #bec6b6; }
+    img { display: block; max-width: 100%; margin-top: 20px; border: 1px solid #bec6b6; }
+    #work { width: 100%; min-height: 100px; box-sizing: border-box; font: inherit; margin: 12px 0; }
+  </style>
+</head>
+<body>
+  <h1>Background typing, search and screenshot test</h1>
+  <p>Target: <strong>https://www.apartments.com/</strong></p>
+  <p><label><input id="search" type="checkbox" checked> Search for apartments in New York City under $2,500/month with Ai; capture annotated screenshot, element map, DOM, accessibility and page text for the first five matches.</label></p>
+  <ol><li>Press Run test.</li><li>Keep typing here or work in another tab/window.</li><li>Return to inspect the result and screenshot. Uncheck the option above to repeat the original scroll-only test.</li></ol>
+  <p>Chrome will show its debugging banner. The results tab and up to five listing tabs stay open. Each match needs a visible NYC address and either readable rent below $2,500 or the site's confirmed NYC/under-$2,500 filter. Exact unreadable rents are labeled, never invented. No HomeScout backend call or screenshot upload is made.</p>
+  <button id="run" type="button">Run test</button>
+  <label for="work"><p>Optional typing area: check that your typing is not interrupted.</p></label>
+  <textarea id="work" placeholder="Type here while the test runs, or switch to your own work."></textarea>
+  <p id="status" role="status">Ready.</p>
+  <a id="diagnostics" download="homescout-diagnostic-report.json" hidden>Save diagnostic report</a>
+  <section id="feedback-panel" hidden>
+    <h2>Guide the next action</h2>
+    <p>Choose the page, then use an element ID from the screenshot below. Each feedback round waits 60 seconds. Sending feedback or refreshing starts a new waiting period. Tabs stay open when the session ends.</p>
+    <label>Captured page <select id="feedback-target"></select></label>
+    <p id="feedback-status" role="status"></p>
+    <label for="feedback-input">JSON feedback</label>
+    <textarea id="feedback-input" rows="4" style="width:100%;box-sizing:border-box" placeholder='{"action":"type","element_id":17,"value":"laptop"}'></textarea>
+    <p>Actions: type/select with element_id and value; click with element_id; press with element_id and key (Enter, Tab, Escape, Backspace or arrow keys); scroll with direction (up/down), pixels and optional element_id.</p>
+    <button id="feedback-send" type="button">Send feedback</button>
+    <button id="feedback-refresh" type="button">Refresh observation</button>
+    <button id="feedback-stop" type="button">Stop feedback</button>
+    <a id="feedback-download" download="homescout-feedback-output.json" hidden>Save current feedback output</a>
+    <a id="feedback-image-download" download="feedback-latest.png" hidden>Save screenshot</a>
+    <a id="feedback-map-download" download="feedback-latest.elements.json" hidden>Save compact element map</a>
+    <img id="feedback-screenshot" alt="Latest annotated screenshot for the selected feedback page">
+  </section>
+  <section id="page-captures" hidden>
+    <h2>Page captures before actions</h2>
+    <p>Review saved steps and download each screenshot with its compact element map. Send feedback using the latest image in Guide the next action.</p>
+    <label>Saved step <select id="page-capture-select"></select></label>
+    <a id="page-capture-screenshot" download>Save screenshot</a>
+    <a id="page-capture-map" download>Save compact element map</a>
+    <img id="page-capture-image" alt="Saved annotated page screenshot">
+  </section>
+  <a id="download" download="apartments-background-screenshot.png" hidden>Save annotated screenshot</a>
+  <img id="screenshot" alt="Execution tab screenshot captured on completion or failure" hidden>
+  <div id="listing-images"></div>
+  <script type="module" src="background-probe.js"></script>
+</body>
+</html>

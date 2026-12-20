@@ -2,7 +2,11 @@ import { ArrowRightIcon, RotateCcwIcon, SquareIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { TaskFailure, TaskUiState } from '@/features/apartment-search/types/task'
 
-type Props = { state: TaskUiState; canStart: boolean; canCancel: boolean; onStart: () => void; onRetry: () => void; onCancel: () => void; unavailable?: boolean }
+type Props = { state: TaskUiState; canStart: boolean; canCancel: boolean; onStart: () => void; onRetry: () => void; onCancel: () => void; unavailable?: 'extension' | 'requirements' }
+const UNAVAILABLE = {
+  extension: 'The HomeScout extension connection is not configured for this frontend. Configure it and rebuild the frontend to enable search.',
+  requirements: 'Enter your apartment requirements to enable search.',
+}
 const RECOVERY_ERRORS: Record<string, string> = {
   authentication_suspended: 'Authentication recovery is paused. Sign in if needed, then retry this initiation.',
   recovery_exhausted: 'Automatic recovery has paused. Retry initiation to resume the same request.',
@@ -39,7 +43,7 @@ export function SearchControls({ state, canStart, canCancel, onStart, onRetry, o
         {state.uncertainty === 'initiation' && <Button variant="secondary" size="lg" disabled={state.operation === 'starting'} onClick={onRetry} className="min-h-11"><RotateCcwIcon data-icon="inline-start" />Retry initiation</Button>}
       </div>
       <div role="status" aria-live="polite" aria-atomic="true" className="text-sm text-muted-foreground">
-        {state.operation === 'starting' ? 'Starting search. Waiting for confirmation.' : state.operation === 'cancelling' ? 'Cancelling. Waiting for confirmation.' : state.error ? (RECOVERY_ERRORS[state.error.code ?? ''] ?? ERRORS[state.error.kind]) : state.uncertainty === 'cancellation' ? 'Cancellation is unconfirmed. Progress checks continue; you can retry cancellation.' : unavailable ? 'Search initiation will be available when your requirements and extension connection are ready.' : 'You can cancel an active search at any time.'}
+        {state.operation === 'starting' ? 'Starting search. Waiting for confirmation.' : state.operation === 'cancelling' ? 'Cancelling. Waiting for confirmation.' : state.error ? (RECOVERY_ERRORS[state.error.code ?? ''] ?? ERRORS[state.error.kind]) : state.uncertainty === 'cancellation' ? 'Cancellation is unconfirmed. Progress checks continue; you can retry cancellation.' : unavailable ? UNAVAILABLE[unavailable] : 'You can cancel an active search at any time.'}
       </div>
       {state.error?.code === 'idempotency_key_reused' && <p className="text-sm text-destructive">This initiation key was already used with different requirements. The request was not replayed.</p>}
     </div>

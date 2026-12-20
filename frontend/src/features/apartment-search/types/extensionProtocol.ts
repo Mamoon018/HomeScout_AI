@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { referenceSchema, reservationSchema, inputSchema } from './task'
+import { TARGET_SITES } from './targetSite'
 
 export const SESSION_INTENT_KEY = 'homescout.apartment.initiation.v1'
 export const MAX_ENVELOPE_BYTES = 256 * 1024
@@ -15,11 +16,11 @@ const version = z.literal(1)
 export const inboundSchema = z.discriminatedUnion('kind', [
   z.strictObject({ protocol_version: version, kind: z.literal('initiate'), intent: reservationSchema }),
   z.strictObject({ protocol_version: version, kind: z.literal('recover'), key: z.uuid(), resume: z.boolean() }),
-  z.strictObject({ protocol_version: version, kind: z.literal('received'), key: z.uuid(), task_id: z.uuid(), confirmation: z.literal(true), input: inputSchema.extend({ target_sites: z.tuple([z.literal('https://www.apartments.com/')]) }) }),
+  z.strictObject({ protocol_version: version, kind: z.literal('received'), key: z.uuid(), task_id: z.uuid(), confirmation: z.literal(true), input: inputSchema.extend({ target_sites: z.tuple([z.enum(TARGET_SITES)]) }) }),
 ])
 export const captureRecordSchema = z.strictObject({
   task_id: z.uuid(), ss_id: z.uuid(), status: z.enum(['pending', 'capturing', 'completed', 'failed']),
-  target_site: z.literal('https://www.apartments.com/'), tab_id: z.number().int().optional(),
+  target_site: z.enum(TARGET_SITES), tab_id: z.number().int().optional(),
   annotated_screenshot: z.string().startsWith('data:image/png;base64,').optional(),
   compact_element_map_file: z.string(), error: z.string().optional(),
 })

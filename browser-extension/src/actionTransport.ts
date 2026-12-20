@@ -11,7 +11,9 @@ const sleepDefault = (ms: number) => new Promise<void>(resolve => setTimeout(res
 export async function packAction(input: ExecutionInput, capture: StoredCapture): Promise<ArrayBuffer> {
   if (capture.task_id !== input.task_id || capture.status !== 'completed' || !capture.annotated_screenshot || !capture.compact_element_map) throw new Error('CAPTURE_UNAVAILABLE')
   const screenshot = Uint8Array.from(atob(capture.annotated_screenshot.split(',')[1] ?? ''), character => character.charCodeAt(0))
-  const map = new Uint8Array(await capture.compact_element_map.arrayBuffer())
+  const rawMap = JSON.parse(await capture.compact_element_map.text())
+  if (capture.workflow) rawMap.workflow = capture.workflow
+  const map = new TextEncoder().encode(JSON.stringify(rawMap))
   const header = new TextEncoder().encode(JSON.stringify({ type: 'action', task_id: input.task_id, ss_id: capture.ss_id,
     image_size: screenshot.byteLength, element_map_size: map.byteLength, requirements: input.input.requirements, target_site: input.input.target_sites[0] }))
   if (!screenshot.length || !map.length || header.length > ACTION_LIMITS.header || screenshot.length > ACTION_LIMITS.image || map.length > ACTION_LIMITS.map) throw new Error('MESSAGE_TOO_LARGE')
@@ -55,6 +57,7 @@ export function createActionTransport(api: typeof chrome, store: ExecutionStore,
     const cookie = await api.cookies.get({ url: new URL('/', facade).href, name: 'access_token' })
     if (!cookie?.value) return { reason: 'AUTH_REQUIRED', terminal: true }
     const url = new URL(ACTION_PATH, facade); url.protocol = 'wss:'
+    log('ui_action_socket_connecting', input.key, { task_id: input.task_id, ss_id: record.ss_id, resume: record.acknowledged, frame_bytes: frame?.byteLength ?? 0 })
     return new Promise(resolve => {
       const socket = socketFactory(url.href)
       sockets.set(input.task_id, socket)
@@ -68,7 +71,10 @@ export function createActionTransport(api: typeof chrome, store: ExecutionStore,
         socket.close(); resolve(result)
       }
       timer = setTimeout(() => finish({ reason: 'CONNECTION_TIMEOUT' }), 10000)
-      socket.onopen = () => { if (!settled) socket.send(JSON.stringify({ type: 'auth', task_id: input.task_id, access_token: cookie.value })) }
+      socket.onopen = () => { if (!settled) {
+        log('ui_action_socket_opened', input.key, { task_id: input.task_id, ss_id: record.ss_id })
+        socket.send(JSON.stringify({ type: 'auth', task_id: input.task_id, access_token: cookie.value }))
+      } }
       socket.onerror = () => { if (!actionRunning) finish({ reason: 'CONNECTION_FAILED' }) }
       socket.onclose = event => { if (!actionRunning) finish({ reason: 'CONNECTION_CLOSED', refresh: event.code === 4401 }) }
       socket.onmessage = event => {
@@ -86,6 +92,7 @@ export function createActionTransport(api: typeof chrome, store: ExecutionStore,
             dispatched = true; clearTimeout(timer)
             if (record.acknowledged) socket.send(JSON.stringify({ type: 'resume', task_id: input.task_id, ss_id: record.ss_id }))
             else if (frame) socket.send(frame)
+            log('ui_action_request_dispatched', input.key, { task_id: input.task_id, ss_id: record.ss_id, operation: record.acknowledged ? 'resume' : 'upload', frame_bytes: frame?.byteLength ?? 0 })
             timer = setTimeout(() => finish({ reason: record.acknowledged ? 'RESULT_TIMEOUT' : 'ACK_TIMEOUT' }), record.acknowledged ? 60000 : ACK_TIMEOUT_MS)
           }
           return
@@ -103,11 +110,12 @@ export function createActionTransport(api: typeof chrome, store: ExecutionStore,
           } else if (message.type === 'action') {
             // A result is accepted only after the upload's durable ACK was recorded.
             if (!record.acknowledged) { finish({ reason: 'ACTION_BEFORE_ACK', terminal: true }); return }
+            log('ui_agent_action_received', input.key, { task_id: input.task_id, ss_id: record.ss_id, action: message.action, input_ss_ids: message.input_ss_ids ?? [message.ss_id] })
             const outcome = await execute(message)
             const executionReceipt = await store.getDelivery(record.task_id, record.ss_id)
             display(input, record, outcome, { action: message, reason: executionReceipt?.reason })
-            if (outcome === 'executed') finish({ reason: 'EXECUTED', done: true })
-            else finish({ reason: executionReceipt?.reason ?? (outcome === 'uncertain' ? 'EXECUTION_UNCERTAIN' : 'EXECUTION_FAILED'), terminal: true })
+            // Browser failure/uncertainty needs a fresh observation, not transport cleanup.
+            finish({ reason: executionReceipt?.reason ?? outcome.toUpperCase(), done: true })
           } else if (message.type === 'reject') finish({ reason: message.reason, terminal: true })
           else if (message.type === 'error') finish({ reason: message.reason, terminal: !message.retryable, refresh: message.reason === 'AUTH_EXPIRED' })
         }).catch(() => finish({ reason: 'LOCAL_STORAGE_OR_EXECUTION_FAILED', terminal: true }))

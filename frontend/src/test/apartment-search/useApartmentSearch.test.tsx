@@ -237,3 +237,22 @@ it('displays correlated UI actions without completing the HTTP task and clears t
   expect(result.current.state.task?.state).toBe('collecting')
   unmount()
 })
+
+it('records live screenshot/action turns for adapters that provide subscriptions without recovery', async () => {
+  let captureListener!: NonNullable<Parameters<NonNullable<import('@/features/apartment-search/types/task').ExtensionInitiationAdapter['subscribeCapture']>>[0]>
+  let actionListener!: NonNullable<Parameters<NonNullable<import('@/features/apartment-search/types/task').ExtensionInitiationAdapter['subscribeAction']>>[0]>
+  const adapter = { initiate: async () => ok(task), subscribeCapture: vi.fn(listener => { captureListener = listener; return vi.fn() }),
+    subscribeAction: vi.fn(listener => { actionListener = listener; return vi.fn() }) }
+  const { result, unmount } = renderHook(() => useApartmentSearch({ adapter, api: statusApi() }))
+  await act(async () => { await result.current.start(apartmentInput) })
+  const key = result.current.state.intent!.idempotency_key, ss_id = crypto.randomUUID()
+  await act(async () => {
+    captureListener({ protocol_version: 1, kind: 'capture', key, record: { task_id: task.task_id, ss_id, status: 'completed', target_site: 'https://www.apartments.com/', compact_element_map_file: 'step.json' } })
+    actionListener({ protocol_version: 1, kind: 'ui_action', key, task_id: task.task_id, ss_id, status: 'executed',
+      action: { type: 'action', task_id: task.task_id, ss_id, action: 'click', element_id: 12, input_ss_ids: [ss_id] } })
+  })
+  expect(result.current.uiAgentTrace.steps).toHaveLength(1)
+  expect(result.current.uiAgentTrace.step?.delivery?.action?.element_id).toBe(12)
+  expect(result.current.uiAgentTrace.inputIds).toEqual([ss_id])
+  unmount()
+})

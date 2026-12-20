@@ -11,7 +11,6 @@ Here are the skills that you need to use for the plan:
 5. Make sure you use the skill @skills\drift_analyzer.md to ensure that along with the happy path you also consider and guard the drifts as well
 6. You need to ensure that you use the skill @skills\logs_recorder.md to write logs for the implementation
 
-
 For the better context, here is the file @backend\src\services\deep_search\feature_context\deep_search_context.md that provides the details about the following things:
 1. Responsibility-2 of the feature
 2. problem context and problem statement of the responsibility 2

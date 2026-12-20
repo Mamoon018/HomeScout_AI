@@ -35,6 +35,19 @@ it('does nothing before a persisted receipt and ignores other events', async () 
   await f.worker.onMessage({ type: 'target_site_received', task_id })
   expect(f.api.tabs.create).not.toHaveBeenCalled()
 })
+
+it('opens and persists the WG-Gesucht homepage from the selected input', async () => {
+  const f = fixture()
+  const wg = 'https://www.wg-gesucht.de/'
+  await f.store.acceptInput({ ...input, input: { ...input.input, target_sites: [wg] } })
+  f.sendCommand.mockResolvedValue({ result: { value: { ...identity, url: wg } } } as never)
+  vi.mocked(annotatedScreenshot).mockResolvedValue({ screenshot: 'data:image/png;base64,cG5n', executionContextId: 1,
+    elements: { ...identity, url: wg, captureId: task_id, title: 'WG-Gesucht', header: '', footer: '', content: '[0]<button>Search</button>', viewport: { width: 800, height: 600, devicePixelRatio: 1 }, scope: 'Visible controls' } })
+  const work = f.worker.onMessage({ type: 'target_site_received', task_id })
+  await vi.runAllTimersAsync(); await work
+  expect(f.api.tabs.create).toHaveBeenCalledWith({ active: false, url: wg, windowId: 3 })
+  expect(await f.store.getCapture(task_id)).toMatchObject({ status: 'completed', target_site: wg })
+})
 it('captures only the assigned inactive tab, stores the file separately, and redelivers duplicate receipts', async () => {
   const f = fixture()
   await f.store.acceptInput(input)

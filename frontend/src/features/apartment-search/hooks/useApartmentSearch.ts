@@ -5,6 +5,7 @@ import { startSchema, inputSchema, isTerminal, referenceSchema, type ExtensionIn
 import { compareSnapshot, initialTaskState, taskReducer, type TaskAction } from '@/features/apartment-search/utils/taskState'
 import { useTaskPolling, type PollingTarget } from '@/features/apartment-search/hooks/useTaskPolling'
 import type { ActionDelivery } from '../types/actionProtocol'
+import { useUIAgentSteps } from './useUIAgentSteps'
 
 type Options = { adapter?: ExtensionInitiationAdapter; api?: TaskApi; onUnauthenticated?: () => void; initiationTimeoutMs?: number }
 const uncertainCreation = (error: TaskFailure) => ['network', 'timeout', 'unavailable', 'invalid_response'].includes(error.kind)
@@ -24,6 +25,7 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
   const [capture, setCapture] = useState<CaptureRecord | null>(null)
   const [captureError, setCaptureError] = useState<string | null>(null)
   const [uiAction, setUIAction] = useState<ActionDelivery | null>(null)
+  const uiAgentTrace = useUIAgentSteps(state.task?.task_id ?? null)
   const send = useCallback((action: TaskAction) => {
     latest.current = taskReducer(latest.current, action)
     dispatch(action)
@@ -134,16 +136,19 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
   }, [adapter, initiationTimeoutMs, acceptConfirmation, polling, send, failAuth])
 
   useEffect(() => {
-    if (!adapter?.recover) return
+    if (!adapter) return
     const unsubscribeCapture = adapter.subscribeCapture?.(delivery => {
-      if (alive.current && delivery.key === latest.current.intent?.idempotency_key && delivery.record.task_id === latest.current.task?.task_id) { setCapture(delivery.record); setCaptureError(null) }
+      if (alive.current && delivery.key === latest.current.intent?.idempotency_key && delivery.record.task_id === latest.current.task?.task_id) {
+        setCapture(delivery.record); setCaptureError(null); uiAgentTrace.recordCapture(delivery.record)
+      }
     })
     const unsubscribeCaptureError = adapter.subscribeCaptureError?.(delivery => {
       if (alive.current && delivery.key === latest.current.intent?.idempotency_key && delivery.task_id === latest.current.task?.task_id) setCaptureError(delivery.error)
     })
     const unsubscribeAction = adapter.subscribeAction?.(delivery => {
-      if (!alive.current || delivery.key !== latest.current.intent?.idempotency_key || delivery.task_id !== latest.current.task?.task_id || isTerminal(latest.current.task.state)) return
+      if (!alive.current || delivery.key !== latest.current.intent?.idempotency_key || delivery.task_id !== latest.current.task?.task_id) return
       setUIAction(delivery)
+      uiAgentTrace.recordAction(delivery)
       if (delivery.terminal) {
         try { sessionStorage.removeItem(SESSION_INTENT_KEY) }
         catch { setCaptureError('Could not clear this page’s saved recovery state.') }
@@ -167,7 +172,7 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
       }
     })
     try {
-      const saved = sessionStorage.getItem(SESSION_INTENT_KEY)
+      const saved = adapter.recover ? sessionStorage.getItem(SESSION_INTENT_KEY) : null
       if (saved) {
         const parsed = startSchema.safeParse(JSON.parse(saved))
         if (!parsed.success) throw new Error('invalid_session_intent')
@@ -251,7 +256,7 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
     }
   }, [api, send, acceptSnapshot, polling, failAuth])
 
-  return { state, capture, captureError, uiAction, start, retryInitiation, cancel,
+  return { state, capture, captureError, uiAction, uiAgentTrace, start, retryInitiation, cancel,
     canStart: !!adapter && state.operation !== 'starting' && state.uncertainty !== 'initiation' && (!state.task || isTerminal(state.task.state)),
     canCancel: !!state.task && !isTerminal(state.task.state) && state.operation !== 'cancelling',
     rotationEligible: polling.available && !state.updatesUnavailable && !!state.task && !isTerminal(state.task.state) }
