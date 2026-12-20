@@ -12,3 +12,8 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv
 }
+
+interface ImportMetaEnv {
+  readonly VITE_APARTMENT_EXTENSION_ID?: string
+  readonly VITE_APARTMENT_EXTENSION_SAMPLE?: string
+}

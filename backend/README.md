@@ -23,6 +23,82 @@ cp .env.example .env
 
 `.env` is gitignored. Do **not** use `VITE_` prefixes — those would be exposed to the frontend bundle. Do not put the service-role / secret key in this app or in the frontend.
 
+## Apartment UI agent
+
+The production action socket uses `OPENAI_IMAGE_MODEL` with `OPENAI_API_KEY`.
+Choose a model supporting image input and strict JSON-schema output on Chat Completions.
+`OPENAI_EXTRACTION_MODEL`, `GROQ_EXTRACTION_MODEL`, and `LLM_PROVIDER_ORDER` continue to
+control deep search; they are not fallbacks for image requests. No image fallback is
+configured until another compatible provider/model is explicitly selected.
+
+Enable the socket with the existing service-role key and exact `APARTMENT_WS_ORIGINS`.
+An enabled socket requires a nonempty `OPENAI_IMAGE_MODEL`; restart the backend after
+changing model settings. Apply the existing action migration and the additive
+`20261216000000_add_apartment_ui_action_input.sql` migration before using restart recovery.
+The new migration is supplied locally; it is not applied automatically.
+
+Normal processing reads the received PNG bytes directly from memory in `UIAgentAction`.
+Pillow adds a banner to a model-only copy of each image: “Previous — comparison only” or
+“Current — choose the next action here”, plus its full capture ID. The page is not cropped
+or rescaled, and stored captures remain unchanged. The provider adapter encodes those
+copies as `data:image/png;base64,...` image blocks. The action store is read only during recovery or
+resume without an in-flight request. Existing save/ACK and result persistence remain.
+
+Each received screenshot produces one validated action. In-memory context supplies the
+previous screenshot and up to 3 issued actions for subsequent captures, bounded to 16
+user/task contexts. A restart or eviction uses the current screenshot alone. Context does
+not assert that an issued action executed; the model checks visual progress. The extension
+coordinates subsequent captures in the same results tab and supplies persisted workflow,
+execution, queue-receipt and recovery state in the compact element map. That metadata is
+saved with the screenshot and restored through the existing input-recovery RPC.
+
+Every model-generated element target must include `target_ss_id` identifying the current
+capture, and its element number must exist in the current map. Previous capture references
+are rejected even when the same number exists in both captures. New maps include an
+explicit `data.element_ids` inventory; saved older maps use their PageController target
+declarations. The model-only `target_ss_id` is validated before converting to the existing
+capture-bound action transport, so extension message and persistence formats are unchanged.
+
+`filters_ready` enters discovery; `queue_listings` saves observed link references locally;
+`queue_complete` requests the final queue save. The extension starts a refillable pool of
+at most ten listing tabs only after a matching queue ACK. Each listing saves readable text
+and a viewport PNG before its owned tab closes. Failed captures retry once and then remain
+explicit failures. Only the complete final manifest is uploaded, after every listing finishes.
+
+The shared authenticated `POST /api/apartment-search/tasks/{task_id}/save` endpoint accepts
+`kind: queue` and `kind: data`. ACKs bind the owner-scoped task, save kind
+and a committed-save indicator. Retries use direct JSON content comparison. Raw evidence lives
+in `apartment_search_tasks.queue_content` and `.data_content`, separately from ranked TaskResults. Apply `20261216010000_add_apartment_task_collection_columns.sql` before using
+these endpoints. No hosted migrations are applied by the test scripts.
+
+Apply `20261220000000_remove_collection_queue_metadata.sql` after the earlier migrations.
+It removes the redundant filter/queue metadata from stored JSON and save acknowledgements,
+preserving listing artifacts, URLs, task states and timestamps. Each task still has one
+immutable saved queue; data must account for exactly that queue's URLs. Backend and extension
+must be upgraded together; reload the rebuilt extension before starting another search.
+
+Each decision assesses its preceding action as progress/no_progress/uncertain. The extension
+persists that assessment and counts it once. Two consecutive no-progress assessments or three
+unresolved observations require `stop_stuck`; temporary `pause` remains nonterminal. Stuck
+reports use `POST /api/apartment-search/tasks/{task_id}/stuck`, stop effects, and record a
+failed task with an explanation. Delivery retries remain three attempts with 8/16-second
+backoff and the confirmed clear-all policy. Limits are 1,000 queued listings, 3,000 UI turns,
+45 seconds per listing attempt, 200,000 text characters and 8 MiB PNG per listing, and 64 MiB
+for the final JSON payload. Exceeding a limit reports incomplete work, never truncated success.
+
+Production site scope remains apartments.com. A data ACK means evidence was committed; it
+does not mean all listings succeeded or ranked analysis finished. Configured existing analysis
+can start only after that commit. Without an analysis processor, the task remains at collected
+data saved/awaiting analysis; this change does not invent a ranking implementation.
+
+Offline coverage is in `tests/services/apartment_search_sites/test_llm_images.py` and
+`test_ui_agent_llm.py`. SDK calls are faked; no live LLM requests are required.
+Queue/data, progress and HTTP cases are in `test_queue_collection.py`. For the real SQL
+contract without a server or credentials, install the isolated test dependency from the repo
+root with `npm install --prefix .tmp/queue-sql-tools --no-audit --no-fund @electric-sql/pglite@0.6.3`,
+then run `node backend/tests/queue_persistence_check.mjs`. It tests the migrations in embedded
+PostgreSQL, including reapplication, cancellation, ownership, replay and coverage checks.
+
 ## Local HTTPS setup (mkcert)
 
 ```bash
@@ -92,3 +168,17 @@ The Vite dev server also logs `[auth-proxy]` lines for `/auth/refresh` (cookies 
 1. Restore Supabase JWT expiry to the production value (typically **3600** seconds).
 2. Keep `LOG_LEVEL=INFO` (or higher) in production — refresh logs are low-noise and useful for diagnosing auth issues.
 3. Have users re-login once so cookies align with the restored TTL.
+
+## Workflow trace and storage revision
+
+The table-creation migration was replaced with the additive task-column migration named
+above. It adds queue_content/data_content to apartment_search_tasks, preserving existing
+rows and ranked results. Queue/data saves use direct JSON comparison for idempotent replay;
+there are no collection fingerprints in the payload, ACK or schema. Existing task-start and
+screenshot fingerprints retain their original responsibilities.
+
+Backend traces include task/user/screenshot identity at HTTP responses, model request
+preparation, exact input screenshot IDs, validated decisions, recovery reads, RPC attempts,
+rejections and commits/replays. Image bytes, access tokens and requirement bodies are not
+dumped to these new logs. Server-owned input_ss_ids travels with a decision but is excluded
+from the model generation schema, so the frontend can display its actual input image pair.

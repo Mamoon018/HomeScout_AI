@@ -1,3 +1,4 @@
+import base64
 import json
 import logging
 from dataclasses import dataclass
@@ -29,6 +30,26 @@ _CLEAN_FINISH_REASON = "stop"
 # `requirement_interpretation` re-exports them so existing imports keep working.
 LLM_PROVIDER_ATTEMPT_EVENT = "llm_provider.attempt"
 LLM_PROVIDER_RAW_BODY_EVENT = "llm_provider.raw_body"
+
+
+@dataclass(frozen=True)
+class LLMImage:
+    """Provider-neutral image input. Encoding belongs to the provider adapter."""
+
+    data: bytes
+    mime_type: str = "image/png"
+
+    def __post_init__(self) -> None:
+        signatures = {
+            "image/png": lambda value: value.startswith(b"\x89PNG\r\n\x1a\n"),
+            "image/jpeg": lambda value: value.startswith(b"\xff\xd8\xff"),
+            "image/webp": lambda value: value.startswith(b"RIFF") and value[8:12] == b"WEBP",
+            "image/gif": lambda value: value.startswith((b"GIF87a", b"GIF89a")),
+        }
+        if not isinstance(self.data, bytes) or not 0 < len(self.data) <= 8 * 1024 * 1024:
+            raise ValueError("An LLM image must contain bytes, up to 8 MiB per image")
+        if not isinstance(self.mime_type, str) or self.mime_type not in signatures or not signatures[self.mime_type](self.data):
+            raise ValueError("Unsupported image MIME type or mismatched image signature")
 
 
 def _timestamp() -> str:
@@ -102,6 +123,9 @@ class StructuredLLMProvider(Protocol):
     @property
     def model(self) -> str: ...
 
+    @property
+    def supports_images(self) -> bool: ...
+
     async def generate_structured(
         self,
         *,
@@ -109,6 +133,7 @@ class StructuredLLMProvider(Protocol):
         user_content: str,
         json_schema: dict,
         schema_name: str,
+        images: Sequence[LLMImage] = (),
     ) -> dict: ...
 
     async def generate_turn(
@@ -125,9 +150,10 @@ class StructuredLLMProvider(Protocol):
 class OpenAIStructuredProvider:
     """OpenAI chat completions constrained by a strict JSON schema."""
 
-    def __init__(self, client: openai.AsyncOpenAI, *, model: str) -> None:
+    def __init__(self, client: openai.AsyncOpenAI, *, model: str, supports_images: bool = False) -> None:
         self._client = client
         self._model = model
+        self.supports_images = supports_images
 
     @property
     def name(self) -> str:
@@ -144,11 +170,14 @@ class OpenAIStructuredProvider:
         user_content: str,
         json_schema: dict,
         schema_name: str,
+        images: Sequence[LLMImage] = (),
     ) -> dict:
+        if images and not self.supports_images:
+            raise LLMProviderError(f"{self.name}/{self.model} is not configured for image input")
         try:
             response = await self._client.chat.completions.create(
                 model=self._model,
-                messages=_build_messages(instruction, user_content),
+                messages=_build_messages(instruction, user_content, images),
                 response_format=_build_response_format(json_schema, schema_name),
             )
         except openai.APITimeoutError as exc:
@@ -221,6 +250,10 @@ class OpenAIStructuredProvider:
 class GroqStructuredProvider:
     """Groq chat completions constrained by a strict JSON schema."""
 
+    # The configured Groq extraction chain is text-only. Image calls must never
+    # silently fall back to it and lose their visual context.
+    supports_images = False
+
     def __init__(self, client: groq.AsyncGroq, *, model: str) -> None:
         self._client = client
         self._model = model
@@ -240,7 +273,10 @@ class GroqStructuredProvider:
         user_content: str,
         json_schema: dict,
         schema_name: str,
+        images: Sequence[LLMImage] = (),
     ) -> dict:
+        if images:
+            raise LLMProviderError(f"{self.name}/{self.model} is not configured for image input")
         try:
             response = await self._client.chat.completions.create(
                 model=self._model,
@@ -310,10 +346,18 @@ class GroqStructuredProvider:
         await self._client.close()
 
 
-def _build_messages(instruction: str, user_content: str) -> list[dict[str, str]]:
+def _build_messages(
+    instruction: str, user_content: str, images: Sequence[LLMImage] = (),
+) -> list[dict[str, Any]]:
+    content: str | list[dict[str, Any]] = user_content
+    if images:
+        content = [{"type": "text", "text": user_content}]
+        for image in images:
+            image_url = f"data:{image.mime_type};base64," + base64.b64encode(image.data).decode("ascii")
+            content.append({"type": "image_url", "image_url": {"url": image_url}})
     return [
         {"role": "system", "content": instruction},
-        {"role": "user", "content": user_content},
+        {"role": "user", "content": content},
     ]
 
 
@@ -481,13 +525,17 @@ def _decode_body(
     return body
 
 
-def create_openai_provider(settings: Settings) -> OpenAIStructuredProvider:
+def create_openai_provider(
+    settings: Settings, *, model: str | None = None, supports_images: bool = False,
+) -> OpenAIStructuredProvider:
     """Authenticated OpenAI adapter bound to the configured extraction model."""
     try:
         client = openai.AsyncOpenAI(api_key=settings.openai_api_key)
     except openai.OpenAIError as exc:
         raise LLMProviderError("OpenAI client could not be built; check OPENAI_API_KEY") from exc
-    return OpenAIStructuredProvider(client, model=settings.openai_extraction_model)
+    return OpenAIStructuredProvider(
+        client, model=model or settings.openai_extraction_model, supports_images=supports_images,
+    )
 
 
 def create_groq_provider(settings: Settings) -> GroqStructuredProvider:
@@ -549,19 +597,32 @@ class StructuredLLMCaller:
         schema_name: str,
         stage: str,
         provider_error_cls: type[Exception],
+        images: Sequence[LLMImage] = (),
     ) -> tuple[dict, str]:
         """Try providers in the bound order; return the first body or a typed provider error."""
+        if not isinstance(instruction, str) or not isinstance(user_content, str):
+            raise ValueError("instruction and user_content must be strings; pass images separately")
+        images = tuple(images)
+        if any(not isinstance(image, LLMImage) for image in images):
+            raise ValueError("images must contain LLMImage values")
         body: dict | None = None
         answered_by: str | None = None
         failure_classes: list[LLMFailureClass] = []
 
         for provider in self._providers:
             try:
+                if images and not getattr(provider, "supports_images", False):
+                    raise LLMProviderError(
+                        f"{provider.name}/{provider.model} is not configured for image input"
+                    )
+                # Preserve the original invocation for existing text-only providers/test doubles.
+                image_arguments = {"images": images} if images else {}
                 body = await provider.generate_structured(
                     instruction=instruction,
                     user_content=user_content,
                     json_schema=json_schema,
                     schema_name=schema_name,
+                    **image_arguments,
                 )
             except LLMProviderError as exc:
                 # The adapter wraps the SDK error; the SDK's own message (for example an
@@ -717,3 +778,12 @@ class StructuredLLMCaller:
 def create_structured_llm_caller(settings: Settings) -> StructuredLLMCaller:
     """Composition root for the shared caller: bind the chain LLM_PROVIDER_ORDER names."""
     return StructuredLLMCaller(create_llm_providers(settings))
+
+
+def create_image_llm_caller(settings: Settings) -> StructuredLLMCaller:
+    """Separate UI-agent chain; never borrows the text extraction models as fallbacks."""
+    if not settings.openai_image_model or not settings.openai_image_model.strip():
+        raise ValueError("OPENAI_IMAGE_MODEL must be set to enable the UI agent")
+    return StructuredLLMCaller((create_openai_provider(
+        settings, model=settings.openai_image_model.strip(), supports_images=True,
+    ),))

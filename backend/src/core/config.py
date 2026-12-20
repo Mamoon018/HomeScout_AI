@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -18,7 +19,21 @@ class Settings(BaseSettings):
     )
 
     supabase_url: str = Field(validation_alias="SUPABASE_URL")
+    apartment_ws_origins: str = Field(default="", validation_alias="APARTMENT_WS_ORIGINS")
+    apartment_ws_auth_timeout: float = Field(default=10, gt=0, le=30, validation_alias="APARTMENT_WS_AUTH_TIMEOUT")
+    apartment_ws_ping_interval: float = Field(default=20, gt=0, le=20, validation_alias="APARTMENT_WS_PING_INTERVAL")
+    apartment_ws_pong_timeout: float = Field(default=10, gt=0, le=20, validation_alias="APARTMENT_WS_PONG_TIMEOUT")
+    apartment_ws_header_limit: int = Field(default=65536, gt=0, le=65536, validation_alias="APARTMENT_WS_HEADER_LIMIT")
+    apartment_ws_image_limit: int = Field(default=8388608, gt=0, le=8388608, validation_alias="APARTMENT_WS_IMAGE_LIMIT")
+    apartment_ws_map_limit: int = Field(default=2097152, gt=0, le=2097152, validation_alias="APARTMENT_WS_MAP_LIMIT")
     supabase_publishable_key: str = Field(validation_alias="SUPABASE_PUBLISHABLE_KEY")
+    apartment_search_simulator_enabled: bool = Field(
+        default=False, validation_alias="APARTMENT_SEARCH_SIMULATOR_ENABLED",
+    )
+    apartment_search_fake_enabled: bool = Field(default=False, validation_alias="APARTMENT_SEARCH_FAKE_ENABLED")
+    apartment_search_fake_scenario: Literal["happy", "waiting", "failed", "stalled"] = Field(
+        default="happy", validation_alias="APARTMENT_SEARCH_FAKE_SCENARIO",
+    )
     supabase_jwt_audience: str = Field(
         default="authenticated",
         validation_alias="SUPABASE_JWT_AUDIENCE",
@@ -61,6 +76,7 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", validation_alias="LOG_LEVEL")
 
     openai_api_key: str = Field(validation_alias="OPENAI_API_KEY")
+    openai_image_model: str | None = Field(default=None, validation_alias="OPENAI_IMAGE_MODEL")
     openai_extraction_model: str = Field(
         default="gpt-4o-2024-08-06",
         validation_alias="OPENAI_EXTRACTION_MODEL",

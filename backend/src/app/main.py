@@ -11,6 +11,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from src.app.api.routes.amenity_search import router as amenity_search_router
+from src.app.api.routes.apartment_search_sites import router as apartment_search_router
+from src.app.api.routes.ui_agent_action import router as ui_agent_action_router
+from src.services.apartment_search_sites.action_channel import ActionChannel
+from src.services.apartment_search_sites.action_store import ApartmentActionStore
 from src.app.api.routes.auth import router as auth_router
 from src.app.api.routes.health_check import router as health_check_router
 from src.app.api.routes.specific_metric_resolution import (
@@ -23,12 +27,16 @@ from src.app.api.routes.welcome import router as welcome_router
 from src.app.request_logging import log_requests
 from src.clients.google_places import create_places_async_client
 from src.clients.google_routes import create_routes_async_client
-from src.clients.llm_provider import create_structured_llm_caller
+from src.clients.llm_provider import create_image_llm_caller, create_structured_llm_caller
 from src.clients.mcp_tools import create_mcp_provider_limits
 from src.clients.supabase import create_supabase_client, create_supabase_db_client
 from src.core.config import get_settings
 from src.core.logging import DEEP_SEARCH_LOGGER_NAME, configure_logging
 from src.services.auth.access_token import create_access_token_verifier
+from src.services.apartment_search_sites.task_store import ApartmentTaskStore
+from src.services.apartment_search_sites.task_coordinator import ApartmentSearchCoordinator
+from src.services.apartment_search_sites.analysis_simulator import simulate_analysis
+from src.services.apartment_search_sites.ui_agent_action import UIAgentAction
 from src.services.deep_search.amenity_search import GLOBAL_PLACES_CONCURRENCY
 from src.services.deep_search.r1_run_coordinator import create_r1_run_coordinator
 from src.services.deep_search.r1_run_store import R1RunStore
@@ -58,11 +66,16 @@ async def lifespan(app: FastAPI):
     app.state.access_token_verifier = create_access_token_verifier(settings)
 
     llm_caller = None
+    image_llm_caller = None
     db_client = None
     places_client = None
     routes_client = None
     r2_coordinator: R2RunCoordinator | None = None
     r3_coordinator: R3RunCoordinator | None = None
+    apartment_coordinator: ApartmentSearchCoordinator | None = None
+    action_channel = None
+    app.state.ui_agent_action_channel = None
+    app.state.apartment_search_coordinator = None
     app.state.r1_run_coordinator = None
     app.state.r2_run_coordinator = None
     app.state.r2_tasks = None
@@ -72,6 +85,29 @@ async def lifespan(app: FastAPI):
         llm_caller = create_structured_llm_caller(settings)
         interpretation = create_requirement_interpretation(settings, llm_caller=llm_caller)
         db_client = await create_supabase_db_client(settings)
+        if not settings.apartment_search_fake_enabled:
+            ui_agent = None
+            if settings.apartment_ws_origins.strip():
+                image_llm_caller = create_image_llm_caller(settings)
+                ui_agent = UIAgentAction(image_llm_caller)
+            apartment_coordinator = ApartmentSearchCoordinator(
+                ApartmentTaskStore(db_client),
+                analyze=simulate_analysis if settings.apartment_search_simulator_enabled else None,
+                ui_agent_action=ui_agent,
+            )
+            app.state.apartment_search_coordinator = apartment_coordinator
+            if settings.apartment_ws_origins.strip():
+                action_channel = ActionChannel(
+                    ApartmentActionStore(db_client), app.state.access_token_verifier,
+                    apartment_coordinator.ui_agent_action,
+                    origins=[origin.strip() for origin in settings.apartment_ws_origins.split(',') if origin.strip()],
+                    auth_timeout=settings.apartment_ws_auth_timeout,
+                    ping_interval=settings.apartment_ws_ping_interval, pong_timeout=settings.apartment_ws_pong_timeout,
+                    header_limit=settings.apartment_ws_header_limit, image_limit=settings.apartment_ws_image_limit,
+                    map_limit=settings.apartment_ws_map_limit,
+                )
+                app.state.ui_agent_action_channel = action_channel
+                action_channel.start()
         r1_store = R1RunStore(db_client)
         app.state.r1_run_coordinator = create_r1_run_coordinator(
             interpretation,
@@ -121,6 +157,10 @@ async def lifespan(app: FastAPI):
                 }
             )
         )
+    if settings.apartment_search_fake_enabled:
+        from src.services.apartment_search_sites.fake_task_service import FakeApartmentTaskService
+
+        app.state.apartment_search_coordinator = FakeApartmentTaskService(scenario=settings.apartment_search_fake_scenario)
     try:
         yield
     finally:
@@ -131,7 +171,7 @@ async def lifespan(app: FastAPI):
         await asyncio.gather(
             *(
                 coordinator.shutdown()
-                for coordinator in (r2_coordinator, r3_coordinator)
+                for coordinator in (r2_coordinator, r3_coordinator, apartment_coordinator, action_channel)
                 if coordinator is not None
             )
         )
@@ -141,12 +181,15 @@ async def lifespan(app: FastAPI):
             await routes_client.aclose()
         if llm_caller is not None:
             await llm_caller.aclose()
+        if image_llm_caller is not None:
+            await image_llm_caller.aclose()
         if db_client is not None:
             await db_client.postgrest.aclose()
 
 
 # Swagger groups endpoints by tag, in the order listed here.
 OPENAPI_TAGS = [
+    {"name": "Apartment Search", "description": "Task lifecycle, extension progress, and persisted results."},
     {"name": "Health", "description": "Service liveness check."},
     {"name": "Auth", "description": "Login and token refresh."},
     {"name": "User", "description": "Endpoints for the signed-in user."},
@@ -170,6 +213,8 @@ app = FastAPI(title="HomeScout Auth", lifespan=lifespan, openapi_tags=OPENAPI_TA
 app.middleware("http")(log_requests)
 app.include_router(health_check_router, tags=["Health"])
 app.include_router(auth_router, tags=["Auth"])
+app.include_router(apartment_search_router, tags=["Apartment Search"])
+app.include_router(ui_agent_action_router)
 app.include_router(welcome_router, tags=["User"])
 app.include_router(
     requirement_interpretation_router, tags=["Requirement Interpretation (R1)"]

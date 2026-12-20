@@ -1,0 +1,189 @@
+# Task: Identify mechanisms and components from user flows, FRs, and NFRs
+
+Use [PROCESS_FLOW_SKILL_PATH] to identify the mechanisms and components
+required for the supplied feature.
+
+Combine the user flows into one coherent process flow. For each mechanism,
+identify its buildable components and explain the design decisions needed
+to satisfy the associated functional requirements (FRs) and non-functional
+requirements (NFRs).
+
+This is a specification task. Do not implement application code.
+
+## 1. Inputs
+
+### Feature name
+[FEATURE_NAME]
+
+### Feature context
+[CONTEXT_DOCUMENT_PATHS_OR_PASTED_CONTEXT]
+
+### Current implementation scope
+[WHAT_THIS_INCREMENT_MUST_DELIVER]
+
+### Outside the current scope
+[WHAT_MUST_NOT_BE_BUILT_NOW]
+
+### User flows and requirements
+[PASTE_EACH_FLOW_WITH_ITS_FRs_AND_NFRs]
+
+### Existing implementation references
+[RELEVANT_FILES_OR_FOLDERS; IF_UNKNOWN, DISCOVER_THEM]
+
+### Output destination
+[CHAT_RESPONSE_OR_MARKDOWN_FILE_PATH]
+
+## 2. Scope and design principles
+
+- Treat the feature as an MVP.
+- Focus on the supplied flows and failure cases with a high likelihood
+  of occurring.
+- Include prerequisites necessary to make the scoped solution work.
+- Avoid speculative infrastructure, unnecessary frameworks, and
+  abstractions without a current need.
+- Distinguish what already exists, what must be built now, what will be
+  mocked now, and what remains a future implementation.
+- Do not describe a mocked capability as a completed production guarantee.
+- Identify conflicting or ambiguous requirements before relying on them.
+  State reasonable assumptions explicitly.
+
+## 3. Inspect the existing project first
+
+Before proposing routes, contracts, models, services, authentication,
+storage, or frontend infrastructure:
+
+- Read the feature context and applicable repository instructions.
+- Inspect relevant existing implementations.
+- Identify the actual routes, request/response shapes, error contracts,
+  authentication behavior, and integration boundaries.
+- Reuse existing capabilities wherever they satisfy the requirements.
+- Do not propose a duplicate implementation because the input does not
+  mention something that already exists.
+- Clearly distinguish existing behavior from proposed additions.
+- Link to relevant source files.
+
+Research implementation approaches using reliable primary sources as
+required by the process-flow skill. Filter recommendations to the actual
+project stack and current scope.
+
+## 4. Organize the process flow and mechanisms
+
+Before describing components, provide:
+
+1. A brief statement of the feature's purpose and current scope.
+2. Any requirement conflicts or assumptions affecting the design.
+3. One combined process flow covering the supplied user journeys.
+4. A mechanism/component map with these columns:
+
+| Mechanism | Component | System-design placement |
+| --- | --- | --- |
+| M1. [Capability] | C1. [Buildable unit] | [Applicable layers] |
+
+A mechanism is a higher-level capability required by the process flow.
+A component is a coherent, independently verifiable unit of work within
+that mechanism.
+
+Do not create separate components merely for individual API calls,
+functions, files, or configuration steps that only make sense together.
+
+Order mechanisms and components according to their dependencies.
+
+## 5. Required structure for every component
+
+Use the following structure consistently.
+
+## M[number]. [Mechanism name]
+
+### C[number]. [Component name]
+
+**Placement:**
+Identify the system-design layers in which the component operates and
+explain which responsibility belongs to each layer.
+
+Applicable layers:
+- Frontend UI/UX
+- API request/response
+- Backend business logic
+- Edge abstraction or external integration boundary
+- Database/storage
+
+Be specific. For example:
+“Frontend behavior and authenticated API interaction; authoritative task
+state remains behind the backend service boundary.”
+
+**Goal:**
+State the capability that becomes available when the component is complete.
+
+**Problem solved:**
+Explain the concrete gap or failure this component addresses and why it
+is necessary for the supplied process flow.
+
+**Requirements:**
+Reference the associated FRs and NFRs using their supplied IDs.
+Prefix repeated IDs with flow identifiers, such as A-FR-1 or C-NFR-3.
+Do not invent requirement references that were not supplied.
+
+#### Mandatory work independent of approach
+
+List the responsibilities required regardless of the selected approach.
+
+Keep complementary tasks here rather than presenting them as competing
+alternatives.
+
+#### Nuance 1: [Specific design decision]
+
+Explain:
+- What must be decided.
+- Which associated FRs/NFRs make it necessary.
+- What could become wrong, lost, slow, or unsafe if it is mishandled.
+
+Then compare approaches:
+
+| Alternative | MVP reasoning |
+| --- | --- |
+| **[Approach 1 — recommended]** | Explain how it solves this nuance and why it fits the current scope. |
+| [Approach 2] | Explain how it solves the same nuance and why it is less suitable here. |
+| [Approach 3] | Explain how it solves the same nuance and why it is less suitable here. |
+
+Repeat this section for every material design nuance of the component.
+Do not force a fixed number of nuances.
+
+For each comparison:
+- All three approaches must independently solve the same nuance.
+- Do not present different required sub-tasks as alternatives.
+- Explain trade-offs in the context of this feature, its requirements,
+  existing implementation, and MVP scope.
+- Do not invent weak alternatives merely to reach three. If fixed
+  constraints leave fewer viable approaches, explain that limitation.
+- Keep existing contracts fixed unless a concrete requirement cannot be
+  met without changing them. Identify any proposed change explicitly.
+
+#### Critical decision choices
+
+Keep the concrete implementation constraints visible after discussing
+the approaches.
+
+**Generally necessary decisions:**
+State relevant decisions such as ownership, validation, authentication,
+timeouts, ordering, error interpretation, and cleanup.
+
+**Feature-specific decisions:**
+State the precise behavior required by this feature and its FRs/NFRs.
+
+**Verification milestone:**
+Describe the observable behavior that demonstrates this component works.
+Cover its main capability and the likely failure cases relevant to its
+requirements.
+
+## 6. Handle dependencies outside the current scope
+
+When the current increment depends on an unavailable or deferred component:
+
+- Define the interaction contract needed by the current increment.
+- Specify the mock/adapter inputs, outputs, and observable behavior.
+- Keep related dummy responses consistent across requests.
+- Reuse existing endpoints and integration boundaries.
+- Identify where the mock is substituted and which component owns it.
+- Explain what remains for the future real implementation.
+- Do not implement or design unnecessary internal behavior for the
+  deferred component.

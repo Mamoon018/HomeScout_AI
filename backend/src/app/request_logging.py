@@ -9,20 +9,36 @@ submitted value.
 import json
 import logging
 import time
+from uuid import UUID
 
 from fastapi import Request, Response
 from starlette.middleware.base import RequestResponseEndpoint
 
-from src.core.logging import HTTP_LOGGER_NAME
+from src.core.logging import HTTP_LOGGER_NAME, run_id_var
 
 logger = logging.getLogger(HTTP_LOGGER_NAME)
 
 # Swagger's own page loads and the container health probe would bury the requests that matter.
 _QUIET_PATHS = frozenset({"/health", "/docs", "/openapi.json", "/redoc", "/favicon.ico"})
-_SAFE_ERROR_FIELDS = ("error", "code", "run_id", "status", "retryable")
+_SAFE_ERROR_FIELDS = ("error", "code", "run_id", "task_id", "status", "retryable")
 
 
 async def log_requests(request: Request, call_next: RequestResponseEndpoint) -> Response:
+    correlation = None
+    if request.url.path.startswith("/api/apartment-search/tasks/"):
+        candidate = request.url.path.split("/")[4]
+        try:
+            correlation = run_id_var.set(str(UUID(candidate)))
+        except ValueError:
+            pass
+    try:
+        return await _log_request(request, call_next)
+    finally:
+        if correlation is not None:
+            run_id_var.reset(correlation)
+
+
+async def _log_request(request: Request, call_next: RequestResponseEndpoint) -> Response:
     if request.url.path in _QUIET_PATHS:
         return await call_next(request)
 

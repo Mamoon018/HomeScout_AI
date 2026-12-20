@@ -29,6 +29,7 @@ class VerifiedAccessToken:
     subject: str
     email: str | None
     user_name: str | None
+    expires_at: float | None = None
 
 
 class AccessTokenVerifier:
@@ -47,7 +48,7 @@ class AccessTokenVerifier:
         self._audience = audience
         self._issuer = issuer
         self._signing_key = signing_key
-        self._jwks_client = PyJWKClient(jwks_url, cache_keys=True) if jwks_url else None
+        self._jwks_client = PyJWKClient(jwks_url, cache_keys=True, timeout=5) if jwks_url else None
 
     def verify(self, token: str) -> VerifiedAccessToken:
         try:
@@ -93,6 +94,7 @@ class AccessTokenVerifier:
             subject=subject,
             email=_claim_str(claims.get("email")),
             user_name=_user_name_from_claims(claims),
+            expires_at=float(claims["exp"]),
         )
 
     def _resolve_key(self, token: str) -> Any:

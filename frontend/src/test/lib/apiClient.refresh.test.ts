@@ -4,8 +4,24 @@ import { apiFetch, ensureRefreshed, resetRefreshStateForTests } from '@/lib/apiC
 describe('apiClient refresh deduplication', () => {
   const originalFetch = globalThis.fetch
 
+  it('bounds refresh waiting by the original total operation deadline', async () => {
+    vi.useFakeTimers()
+    const fetcher = vi.fn<typeof fetch>(async (path) => {
+      if (String(path) === '/auth/refresh') return new Promise<Response>(() => {})
+      return Response.json({ code: 'token_expired' }, { status: 401 })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    try {
+      const request = apiFetch('/api/apartment-search/tasks/example/status', { method: 'GET' }, { totalTimeoutMs: 30000 })
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(await request).toMatchObject({ ok: false, aborted: true })
+      expect(fetcher).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
+  })
+
   afterEach(() => {
     globalThis.fetch = originalFetch
+    vi.unstubAllGlobals()
     resetRefreshStateForTests()
     resetWelcomeStateForTests()
   })
@@ -36,7 +52,7 @@ describe('apiClient refresh deduplication', () => {
 
       return Promise.reject(new Error(`Unexpected fetch: ${url} ${method}`))
     })
-    globalThis.fetch = fetchMock
+    vi.stubGlobal('fetch', fetchMock)
 
     const results = await Promise.all([
       getUserWelcome(),
@@ -67,7 +83,7 @@ describe('apiClient refresh deduplication', () => {
       }
       return Promise.reject(new Error(`Unexpected fetch: ${url}`))
     })
-    globalThis.fetch = fetchMock
+    vi.stubGlobal('fetch', fetchMock)
 
     const [first, second] = await Promise.all([ensureRefreshed(), ensureRefreshed()])
 
@@ -100,7 +116,7 @@ describe('apiClient refresh deduplication', () => {
 
       return Promise.reject(new Error(`Unexpected fetch: ${url}`))
     })
-    globalThis.fetch = fetchMock
+    vi.stubGlobal('fetch', fetchMock)
 
     const result = await apiFetch<{ message: string }>('/api/user_welcome', { method: 'GET' })
 
@@ -138,7 +154,7 @@ describe('apiClient refresh deduplication', () => {
 
       return Promise.reject(new Error(`Unexpected fetch: ${url} ${method}`))
     })
-    globalThis.fetch = fetchMock
+    vi.stubGlobal('fetch', fetchMock)
 
     const result = await apiFetch<{ message: string }>('/api/user_welcome', { method: 'GET' })
 
