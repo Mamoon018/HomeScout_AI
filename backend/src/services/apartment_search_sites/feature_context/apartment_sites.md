@@ -215,6 +215,25 @@ Its source data is listing content, which is useless for navigation. It makes no
 **Process flow part:**
 "Results go to the backend," where text and images are processed and stored as the task moves forward.
 
+**Current collection contract (2026-12-20):**
+Requirements are fixed for a running task; changing them requires cancelling and starting
+a new task. Discovery builds one queue, then freezes and saves it before collecting its
+listings. The authenticated `POST /api/apartment-search/tasks/{task_id}/save` route accepts
+`kind: "queue"` with entries and coverage evidence, followed by `kind: "data"` with the
+unchanged `listings` array after all queued URLs have a success/failure outcome. Each
+outcome retains `url`, `captured_at`, `status`, `text`, `screenshot` and `reason`.
+
+`filter_revision` and `queue_version` are removed JSON metadata fields, not database
+columns. The task ID and authenticated owner identify the saved collection. Backend ACKs
+contain `task_id`, `kind`, `saved`, `successful` and `failed`; local discovery receipts
+remain tied to the queue action's screenshot ID. Immutable saved queues, direct JSON
+retry/conflict checks and exact URL coverage remain enforced. The metadata-removal SQL
+migration and extension IndexedDB upgrade preserve existing listing content. The hosted
+migration was applied and verified on 2026-12-20; reload the rebuilt extension before
+testing. See the
+[collection contract and rollout](Queue_Discovery_End_to_End_Iteration_Report.md#11-collection-metadata-removal-2026-12-20)
+for details.
+
 ---
 
 ## 4. Listing Analysis & Scoring (Backend Internal Processing)
@@ -498,19 +517,7 @@ Browser extension will be taking actions on user browser but before that it need
 1. Flow-A -- Extension gets triggered: As user clicks on the start search and creates the idempotency then it triggers the browser extension and share the key along with the input params that are required to call the backend endpoint to create & start the task for the user.
 2. Flow-B -- Receive from backend and relay confirmation to frontend: Validate the returned task reference, persist its association with the initiation, and return confirmation to the requesting frontend. Frontend then starts its polling.
 
-(LATER-AFTER INITIAL IMPLEMENTATION)
-
-3. Flow-C -- Extension unavailable and reasons could be Extension is missing, or unreachable.
-Flow-D -- Initiation rejected by browser extension due to Invalid inputs, expired authentication.
-
-4. Flow-E -- Extension-interrupted: Service worker stops before sending the request, during the request, or after receiving the response but before the frontend confirms receipt. Before sending the request, the extension persists the idempotency key and input snapshot and schedules a browser-managed recovery alarm. If interrupted, the alarm wakes the worker to recover the saved record. If the task ID is unknown, it retries the existing creation endpoint with the same key and inputs. If the task ID is already stored, it resends the confirmation to the frontend without repeating creation. Recovery continues with bounded retries until the frontend acknowledges receipt, after which the alarm is cleared. Within the current browser session, each new worker lifetime repairs missing alarms. Browser-startup restoration, browser restart, and frontend-tab closure recovery are excluded for capabilities 1–4.
-
-5. Flow-F -- Relay rejection or failure: Upon first time rejection from the backend to extension, the extension should translate backend and communication outcomes into the frontend’s existing outcome format. However, once frontend has the task-id then it will have direct connection with backend and will not need to know about task progress from browser extension. It will be communicating directly with the backend.
-
-6. Flow-G --Handle a repeated initiation: When the frontend retries, reuse the original request. If the task ID is not yet known, call the existing idempotent creation endpoint again. The backend supplies duplicate protection
-
-7. Flow-H -- Handle concurrent initiations: If the user starts searches from two frontend tabs, the extension must keep each initiation request associated with its originating tab and return each response to the correct tab. It must preserve the backend’s existing “A search is already running” response when another task is active.
-
+Other user journeys are directly added below with their functional and non functional requirements.
 
 ### Functional requirements
 **Flow-A:**
@@ -869,20 +876,192 @@ The action response and browser execution belong to the Flow-F continuation. **C
 
 # 4. UI Agent Action Definition
 
-## Scenarios
-### Flow-F -- UI Agent Action endpoint:###
+## Flow-F: UI agent decisions, action requests and execution
 
-This endpoint is supposed to receive the websocket and it needs to accept the connection request from the extension for developing websocket connection. In every message, we will have a "type" field which represents the hanlder of the endpoint that needs to be passed on the input params. In the previous Flow-E, we have defined how it will act on the data that "action" handler will receive, save --> acknowledge --> ui agent (dummy action response message), its final message will be sent to the extension on the same connection. However, before sending the message it we need to check if the connection is alive or not from the connectionn map.
-1. For this, we need to add a table in the database using migration, that table is supposed to be used for UI Agent Action feature. It will be used as a source of truth for the progress of the task and completion of the task.
+These flows describe the current implementation, including the production UI agent
+and the handoff to queue saving and collection. They replace the earlier temporary
+dummy-response description. Flow-D supplies the authenticated connection and Flow-E
+defines reliable message exchange; the three flows below describe how those mechanisms
+support the UI-agent action cycle.
 
-**Functional requirements:**
-1. It needs to interpret the data from the binary data to JSON data.
-2. For the files that are part of the data they will also be stored in the PostgreSQL. SS in the form of bytea and element map file in the form of the JSON. After datapoint like task-id, ss-id, user requirements, target site in normal format.
-3. Additionally, while saving the data in DB we need to add field "Status". At the time of saving before acknowledgement status will be "Pending". Allowed values will be Pending, Failure, and Completed.
-4. After that, acknowledgement message will be sent to the extension.
-5. For now, we have not defined the UI Agent so, we will just use a function that will give the dummy response in the correct format which extension can convert into its action. It will be this "action will be type, 'Apartment in new York city with rent under 2500 dollars', id number can be 8." we need to format it so that it can be acceptable for extension.
-6. Extension executes the action and displays it on the frontend. That's it for now.
+### Flow 1: UI Agent behavior across the implementation
 
-**Non functional requirements:**
-1. It needs to asynchronously send acnknowledgement and initialize the UI Agent which will generate dummy response.
-2. Function needs to provide dummy response after 30 seconds of wait.
+#### 1. Define the flow
+
+The UI agent examines the website's current state, the user's requirements, and recorded
+progress to decide **one next action**. It guides filtering and listing discovery; the
+extension and backend perform execution and storage.
+
+#### 2. Functional requirements
+
+- Read the user's requirements, selected website, current screenshot, element map,
+  workflow state, and available action history.
+- Use the previous screenshot for comparison; select element targets only from the
+  current screenshot.
+- Assess the preceding action as `progress`, `no_progress`, or `uncertain`, using
+  observed changes and execution receipts.
+- During filtering, locate and apply available requested filters, verify their settings,
+  and explicitly report requirements whose controls could not be found.
+- Return `filters_ready` when filtering is sufficiently verified to enter discovery.
+- During discovery, identify genuine listing image/title links, request queuing of
+  unseen listings, and guide scrolling or pagination.
+- Check every accessible results section. A displayed count mismatch alone must not
+  stop discovery.
+- Return `queue_complete` when observed listings are queued and the end of available
+  results is established.
+- Use `pause` for temporary uncertainty and `stop_stuck` when the recovery budget is
+  exhausted.
+- Produce a structured decision; queue persistence and listing collection proceed
+  through the controller afterward.
+
+#### 3. Non-functional requirements
+
+- **Correctness:** return one schema-valid action with matching task and screenshot
+  identities.
+- **Evidence-based decisions:** distinguish successful dispatch from an observed
+  successful outcome.
+- **Isolation:** keep context separate for each authenticated user and task.
+- **Bounded recovery:** require terminal handling after two no-progress assessments or
+  three uncertain assessments without intervening progress.
+- **Bounded context:** retain only the last three issued actions in the agent's
+  in-memory history.
+- **Instruction integrity:** treat website content as task data rather than instructions
+  that override the workflow.
+
+#### 4. Traceflow of the flow
+
+```text
+Requirements + current screenshot/map + workflow state
+    → Compare available previous evidence
+    → Assess the preceding action
+    → Identify the current phase and remaining work
+    → Choose one permitted action
+    → Validate parameters, targets, phase and identities
+    → Return the structured decision
+```
+
+### Flow 2: Extension asks the UI agent for an action
+
+#### 1. Define the flow
+
+The extension captures the website and submits a task-bound observation to the backend.
+The backend stores that observation, acknowledges it, obtains the UI agent's decision,
+and returns the saved decision to the extension.
+
+#### 2. Functional requirements
+
+- Capture an annotated screenshot and its matching element map from the task's
+  execution tab.
+- Include `task_id`, `ss_id`, requirements, selected website, and current workflow
+  information.
+- Persist the submission locally before delivery.
+- Establish an authenticated, task-bound WebSocket connection.
+- Send the screenshot and element map using the defined binary message format.
+- Validate the message and task ownership on the backend.
+- Store the accepted observation with action-record status `Pending` before sending
+  its acknowledgement.
+- Invoke the UI agent, validate its decision, and persist the decision before delivery.
+- Record `Completed` or `Failure` for that decision-processing record. These statuses
+  describe the **individual decision**, not completion of the entire search.
+- Recover acknowledged decisions through `resume`; retry unacknowledged submissions
+  using their original identities.
+- Report delivery status to the frontend.
+
+#### 3. Non-functional requirements
+
+- **Reliable acknowledgement:** send an ACK only after durable storage succeeds.
+- **Idempotency:** identical submissions must reuse the accepted record and saved
+  decision.
+- **Asynchronous processing:** an acknowledged decision job must survive a socket
+  disconnection.
+- **Security:** use authenticated connections, approved extension origins, and
+  owner-scoped task access.
+- **Bounded delivery:** allow three upload attempts and a separate three-attempt
+  result-recovery budget, with 8- and 16-second retry delays.
+- **Timeouts:** use a 30-second upload-ACK timeout and a 60-second decision-result wait
+  per connection attempt.
+- **Payload limits:** enforce a 64 KiB header, 8 MiB screenshot, and 2 MiB element-map
+  limit.
+- **Capture consistency:** reject unstable or mismatched screenshot/map pairs.
+- **Observability:** log task, screenshot, attempt, and error identifiers without
+  dumping credentials or captured content.
+
+#### 4. Traceflow of the flow
+
+```text
+Capture and persist screenshot/map
+    → Connect and authenticate
+    → Submit observation
+    → Backend validates and saves Pending record
+    → Backend sends storage ACK
+    → UI agent generates a decision
+    → Backend validates and saves the decision
+    → Return it through the current task connection
+    → Extension receives the action
+
+Connection failure:
+    Before ACK → retry the same submission
+    After ACK  → resume the accepted decision
+```
+
+### Flow 3: Extension executes the UI agent's action
+
+#### 1. Define the flow
+
+The extension receives a decision, checks whether it is still applicable, performs the
+permitted browser or workflow operation, records the outcome, and prepares the next
+observation.
+
+#### 2. Functional requirements
+
+- Validate the action schema and its task/screenshot association.
+- Confirm that the task is eligible and the execution tab still represents the
+  captured document.
+- Resolve element references against the current captured elements.
+- Execute supported browser actions: typing, clicking, selecting, pressing keys,
+  scrolling, navigation, and back.
+- Handle workflow controls according to their meaning:
+  - `filters_ready` enters discovery.
+  - `queue_listings` resolves and durably queues observed URLs.
+  - `queue_complete` hands the completed queue to the persistence controller.
+  - `pause` waits for another observation.
+  - `stop_stuck` initiates terminal failure handling.
+- Record the execution outcome as `executed`, `failed`, or `uncertain`.
+- Capture a fresh screenshot/map for the next decision when the workflow continues.
+- Publish execution results to the frontend.
+- After discovery, let the controller save the frozen queue, await its ACK, collect
+  listing outcomes, and save final data before releasing acknowledged local artifacts.
+
+#### 3. Non-functional requirements
+
+- **Duplicate protection:** reuse existing execution receipts rather than repeating an
+  action.
+- **Interrupted-execution safety:** mark interrupted execution as uncertain instead of
+  blindly repeating it.
+- **Freshness:** reject stale documents, replaced elements, or invalid targets before
+  performing effects.
+- **Ordering:** confirm local queue updates before leaving their results view; require
+  the backend queue-save ACK before collection.
+- **User-work preservation:** operate on task-owned tabs without activating them
+  unnecessarily.
+- **Durability:** persist execution receipts and collected artifacts at their defined
+  checkpoints.
+- **Honest reporting:** distinguish "command executed," "effect verified," and
+  "data saved."
+
+#### 4. Traceflow of the flow
+
+```text
+Receive action
+    → Check existing execution receipt
+    → Validate task, capture, document and target
+    → Execute browser action or workflow control
+    → Persist executed/failed/uncertain outcome
+    → Update frontend
+    → Capture fresh evidence
+    → Request the next decision
+
+After queue_complete:
+    Save frozen queue → Queue ACK → Collect all outcomes
+    → Save final data → Data ACK → Release local artifacts
+```

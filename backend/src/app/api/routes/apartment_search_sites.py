@@ -13,6 +13,7 @@ from src.schemas.apartment_search_sites import (
     ExtensionDirective, ExtensionEvent, StartTaskRequest, TaskError, TaskReference, TaskResults, TaskStatus,
 )
 from src.schemas.authenticated_user import AuthenticatedUser
+from src.schemas.apartment_collection import CollectionSave, SaveAcknowledgement, StuckReport
 
 User = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 Coordinator = Annotated[ApartmentTaskService, Depends(get_apartment_search_coordinator)]
@@ -52,3 +53,13 @@ async def get_task_results(task_id: UUID, user: User, coordinator: Coordinator) 
 @router.post("/{task_id}/extension", response_model=ExtensionDirective, description="Send working, needs_login, or done; obey the returned directive.")
 async def handle_extension_event(task_id: UUID, body: ExtensionEvent, user: User, coordinator: Coordinator) -> JSONResponse:
     return await controllers.handle_extension_event(task_id, body, user, coordinator)
+
+
+@router.post("/{task_id}/save", response_model=SaveAcknowledgement)
+async def save_collection(task_id: UUID, body: CollectionSave, user: User, coordinator: Coordinator) -> JSONResponse:
+    return await controllers.save_collection(task_id, body, user, coordinator)
+
+
+@router.post("/{task_id}/stuck", response_model=TaskReference)
+async def report_stuck(task_id: UUID, body: StuckReport, user: User, coordinator: Coordinator) -> JSONResponse:
+    return await controllers.report_stuck(task_id, body, user, coordinator)

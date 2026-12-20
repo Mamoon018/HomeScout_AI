@@ -27,7 +27,7 @@ from src.app.api.routes.welcome import router as welcome_router
 from src.app.request_logging import log_requests
 from src.clients.google_places import create_places_async_client
 from src.clients.google_routes import create_routes_async_client
-from src.clients.llm_provider import create_structured_llm_caller
+from src.clients.llm_provider import create_image_llm_caller, create_structured_llm_caller
 from src.clients.mcp_tools import create_mcp_provider_limits
 from src.clients.supabase import create_supabase_client, create_supabase_db_client
 from src.core.config import get_settings
@@ -36,6 +36,7 @@ from src.services.auth.access_token import create_access_token_verifier
 from src.services.apartment_search_sites.task_store import ApartmentTaskStore
 from src.services.apartment_search_sites.task_coordinator import ApartmentSearchCoordinator
 from src.services.apartment_search_sites.analysis_simulator import simulate_analysis
+from src.services.apartment_search_sites.ui_agent_action import UIAgentAction
 from src.services.deep_search.amenity_search import GLOBAL_PLACES_CONCURRENCY
 from src.services.deep_search.r1_run_coordinator import create_r1_run_coordinator
 from src.services.deep_search.r1_run_store import R1RunStore
@@ -65,6 +66,7 @@ async def lifespan(app: FastAPI):
     app.state.access_token_verifier = create_access_token_verifier(settings)
 
     llm_caller = None
+    image_llm_caller = None
     db_client = None
     places_client = None
     routes_client = None
@@ -84,9 +86,14 @@ async def lifespan(app: FastAPI):
         interpretation = create_requirement_interpretation(settings, llm_caller=llm_caller)
         db_client = await create_supabase_db_client(settings)
         if not settings.apartment_search_fake_enabled:
+            ui_agent = None
+            if settings.apartment_ws_origins.strip():
+                image_llm_caller = create_image_llm_caller(settings)
+                ui_agent = UIAgentAction(image_llm_caller)
             apartment_coordinator = ApartmentSearchCoordinator(
                 ApartmentTaskStore(db_client),
                 analyze=simulate_analysis if settings.apartment_search_simulator_enabled else None,
+                ui_agent_action=ui_agent,
             )
             app.state.apartment_search_coordinator = apartment_coordinator
             if settings.apartment_ws_origins.strip():
@@ -174,6 +181,8 @@ async def lifespan(app: FastAPI):
             await routes_client.aclose()
         if llm_caller is not None:
             await llm_caller.aclose()
+        if image_llm_caller is not None:
+            await image_llm_caller.aclose()
         if db_client is not None:
             await db_client.postgrest.aclose()
 

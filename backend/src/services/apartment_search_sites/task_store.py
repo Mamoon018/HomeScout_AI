@@ -18,6 +18,7 @@ from src.schemas.apartment_search_sites import (
     AnalysisHandoff, AnalysisOutcome, ExtensionEvent, ExtensionUpdate,
     StartTaskRequest, TaskReference, TaskResults, TaskStatus,
 )
+from src.schemas.apartment_collection import CollectionSave, SaveAcknowledgement, StuckReport
 
 logger = logging.getLogger(APARTMENT_SEARCH_LOGGER_NAME)
 TASK_TABLE = "apartment_search_tasks"
@@ -28,9 +29,13 @@ class ApartmentTaskStore:
     def __init__(self, client: AsyncClient):
         self._client = client
 
-    async def _call(self, operation: str, user_id: UUID, task_id: UUID | None = None, payload: dict | None = None) -> dict:
+    async def _call(self, operation: str, user_id: UUID, task_id: UUID | None = None, payload: dict | None = None,
+                    *, rpc_name: str = RPC_NAME) -> dict:
+        if rpc_name == "apartment_collection_operation":
+            logger.info(json.dumps({"event": "apartment.collection_rpc_requested", "task_id": str(task_id), "user_id": str(user_id), "operation": operation,
+                                    "kind": (payload or {}).get("content", {}).get("kind")}))
         try:
-            response = await self._client.rpc(RPC_NAME, {
+            response = await self._client.rpc(rpc_name, {
                 "p_operation": operation, "p_user_id": str(user_id),
                 "p_task_id": str(task_id) if task_id else None, "p_payload": payload or {},
             }).execute()
@@ -40,9 +45,12 @@ class ApartmentTaskStore:
         except (APIError, httpx.HTTPError, ValueError, TypeError) as exc:
             # HTTP requests log their handled reject at the boundary. Owned analysis errors
             # are observed by its coordinator, avoiding duplicate failure logs here.
+            logger.error(json.dumps({"event": "apartment.task_rpc_failed", "task_id": str(task_id), "user_id": str(user_id),
+                                     "operation": operation, "rpc": rpc_name, "error_class": type(exc).__name__}))
             raise TaskStoreError("Task storage is unavailable", task_id=task_id) from exc
 
         if code := body.get("error"):
+            logger.warning(json.dumps({"event": "apartment.task_rpc_rejected", "task_id": str(task_id), "user_id": str(user_id), "operation": operation, "code": code}))
             try:
                 resource = UUID(body["task_id"]) if body.get("task_id") else task_id
             except (TypeError, ValueError, AttributeError) as exc:
@@ -56,6 +64,10 @@ class ApartmentTaskStore:
                 "terminal_task": (TaskConflictError, "The task is already terminal"),
                 "invalid_transition": (TaskConflictError, "This event is not allowed in the current state"),
                 "invalid_extension_event": (TaskConflictError, "Invalid extension event"),
+                "queue_conflict": (TaskConflictError, "Queue identity or content conflicts with the saved queue"),
+                "queue_not_saved": (TaskConflictError, "The queue has not been saved"),
+                "coverage_mismatch": (TaskConflictError, "Outcomes must account for the complete saved queue"),
+                "data_conflict": (TaskConflictError, "Collected data conflicts with the saved outcome"),
             }
             error_class, message = errors.get(code, (TaskStoreError, "Task storage is unavailable"))
             raise error_class(message, code=code, task_id=resource)
@@ -74,6 +86,26 @@ class ApartmentTaskStore:
                                        "analysis_token": (payload or {}).get("analysis_token"), **discarded}))
         return body
 
+    async def save_collection(self, user_id: UUID, task_id: UUID, request: CollectionSave) -> SaveAcknowledgement:
+        body = await self._call("save", user_id, task_id,
+                                {"content": request.model_dump(mode="json")},
+                                rpc_name="apartment_collection_operation")
+        result = self._parse(SaveAcknowledgement, body["value"])
+        if result.task_id != task_id or result.kind != request.kind:
+            raise TaskStoreError("Collection save acknowledgement does not match request", task_id=task_id)
+        if request.kind == "data" and (result.successful != sum(item.status == "success" for item in request.listings)
+                                       or result.failed != sum(item.status == "failure" for item in request.listings)):
+            raise TaskStoreError("Collection save acknowledgement has incorrect outcome counts", task_id=task_id)
+        logger.info(json.dumps({"event": "apartment.collection_saved", "task_id": str(task_id),
+                                "user_id": str(user_id), "kind": result.kind,
+                                "successful": result.successful, "failed": result.failed, "replayed": body.get("replayed", False)}))
+        return result
+
+    async def report_stuck(self, user_id: UUID, task_id: UUID, report: StuckReport) -> TaskReference:
+        body = await self._call("stuck", user_id, task_id, report.model_dump(mode="json"),
+                                rpc_name="apartment_collection_operation")
+        return self._parse(TaskReference, body["value"])
+
     @staticmethod
     def _parse(model, value):
         try:
@@ -87,8 +119,9 @@ class ApartmentTaskStore:
 
     async def apply_extension_event(self, user_id: UUID, task_id: UUID, event: ExtensionEvent,
                                     *, processing_available: bool = True) -> ExtensionUpdate:
-        body = await self._call("event", user_id, task_id, {**event.model_dump(mode="json"),
-                                                         "processing_available": processing_available})
+        body = await self._call("done" if event.status == "done" else "event", user_id, task_id,
+                                {**event.model_dump(mode="json"), "processing_available": processing_available},
+                                rpc_name="apartment_collection_operation" if event.status == "done" else RPC_NAME)
         return self._parse(ExtensionUpdate, body["value"])
 
     async def cancel(self, user_id: UUID, task_id: UUID) -> TaskReference:

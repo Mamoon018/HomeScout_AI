@@ -127,3 +127,11 @@ class FakeApartmentTaskService:
     async def handle_extension_event(self, user_id: UUID, task_id: UUID, event: ExtensionEvent) -> ExtensionDirective:
         self._owned(user_id, task_id)
         raise ProcessingUnavailableError('Extension execution is not provided by the frontend development fake', task_id=task_id)
+
+    async def save_collection(self, user_id: UUID, task_id: UUID, request):
+        self._owned(user_id, task_id)
+        raise ProcessingUnavailableError('Collection persistence is not provided by the development fake', task_id=task_id)
+
+    async def report_stuck(self, user_id: UUID, task_id: UUID, report):
+        self._owned(user_id, task_id)
+        raise ProcessingUnavailableError('UI-agent execution is not provided by the development fake', task_id=task_id)

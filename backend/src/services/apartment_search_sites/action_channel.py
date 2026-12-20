@@ -292,7 +292,7 @@ class ActionChannel:
         if sent:
             self.log("action_ack_sent", connection, ss_id=str(record.ss_id))
         try:
-            await self._dispatch(record)
+            await self._dispatch(record, request)
         except ActionProtocolError as exc:
             await self.send_current(connection.task_id, self._reject(exc))
         except ActionStoreError:
@@ -307,28 +307,40 @@ class ActionChannel:
         except ActionStoreError:
             await self.send_current(connection.task_id, self._error("RESUME_UNAVAILABLE", identity, True))
 
-    async def _dispatch(self, record):
+    async def _dispatch(self, record, request=None):
         if record.status == "Pending":
-            self._schedule(record)
+            self._schedule(record, request)
         elif record.status == "Completed":
             await self.store.read_owned_task(record.user_id, record.task_id)
             await self.send_current(record.task_id, record.result.model_dump(mode="json"))
         else:
             await self.send_current(record.task_id, self._error("TASK_FAILED", record))
 
-    def _schedule(self, record):
+    def _schedule(self, record, request=None):
         if self.closing or record.key in self.jobs or len(self.jobs) >= 64:
             return
-        task = asyncio.create_task(self.complete(record), name=f"apartment-action:{record.task_id}:{record.ss_id}")
+        task = asyncio.create_task(self.complete(record, request), name=f"apartment-action:{record.task_id}:{record.ss_id}")
         self.jobs[record.key] = task
         task.add_done_callback(lambda _done: self.jobs.pop(record.key, None))
 
-    async def complete(self, record):
+    async def complete(self, record, request=None):
         token = run_id_var.set(str(record.task_id))
         try:
+            # A transient recovery read failure leaves the acknowledged action
+            # pending, just like an uncertain completion write.
+            if request is None:
+                try:
+                    request = await self.store.read_request(record.user_id, record)
+                except ActionProtocolError as exc:
+                    if exc.reason != "TASK_INACTIVE":
+                        raise
+                    # Cancellation can precede restart recovery. Persist the terminal
+                    # outcome without sending a cancelled task's capture to the LLM.
+                    await self._dispatch(await self.store.finish(record, None, "TASK_INACTIVE"))
+                    return
             try:
-                result = UIActionMessage.model_validate(await self.responsibility.responder(record))
-                if result.key != record.key:
+                result = UIActionMessage.model_validate(await self.responsibility.responder(record, request))
+                if result.identity_key != record.key:
                     raise ValueError("Responder identity mismatch")
                 failure = None
             except asyncio.CancelledError:

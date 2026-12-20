@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", validation_alias="LOG_LEVEL")
 
     openai_api_key: str = Field(validation_alias="OPENAI_API_KEY")
+    openai_image_model: str | None = Field(default=None, validation_alias="OPENAI_IMAGE_MODEL")
     openai_extraction_model: str = Field(
         default="gpt-4o-2024-08-06",
         validation_alias="OPENAI_EXTRACTION_MODEL",

@@ -9,7 +9,6 @@ PostgREST. Never reads production database credentials or modifies the productio
 import argparse
 import asyncio
 import base64
-import hashlib
 import json
 import logging
 import os
@@ -38,11 +37,13 @@ from src.services.apartment_search_sites.action_channel import ActionChannel
 from src.services.apartment_search_sites.action_store import ApartmentActionStore
 from src.services.apartment_search_sites.task_coordinator import ApartmentSearchCoordinator
 from src.services.apartment_search_sites.task_store import ApartmentTaskStore
-from src.services.apartment_search_sites.ui_agent_action import UIAgentAction
+from src.services.apartment_search_sites.ui_agent_action import dummy_response
 
 BACKEND = Path(__file__).resolve().parents[4]
 ROOT = BACKEND.parent
 MIGRATION = BACKEND / 'supabase/migrations/20261213000000_create_apartment_ui_actions.sql'
+INPUT_MIGRATION = BACKEND / 'supabase/migrations/20261216000000_add_apartment_ui_action_input.sql'
+COLLECTION_MIGRATION = BACKEND / 'supabase/migrations/20261216010000_add_apartment_task_collection_columns.sql'
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVxkAAAAASUVORK5CYII=')
 
 
@@ -65,6 +66,8 @@ def prepare_database(dsn):
         create table if not exists auth.users(id uuid primary key);""")
         conn.execute((BACKEND / 'supabase/migrations/20261206000000_create_apartment_search_tasks.sql').read_text(encoding='utf-8'))
         conn.execute(MIGRATION.read_text(encoding='utf-8'))
+        conn.execute(INPUT_MIGRATION.read_text(encoding='utf-8'))
+        conn.execute(COLLECTION_MIGRATION.read_text(encoding='utf-8'))
 
 
 class SqlRPCClient:
@@ -80,7 +83,7 @@ class SqlRPCClient:
         await asyncio.to_thread(self.executor.shutdown, wait=True, cancel_futures=True)
 
     def rpc(self, name, params):
-        if name not in {'apartment_ui_action_operation', 'apartment_task_operation'}:
+        if name not in {'apartment_ui_action_operation', 'apartment_ui_action_input', 'apartment_task_operation', 'apartment_collection_operation'}:
             raise ValueError('Unknown sample RPC')
 
         def execute_sql():
@@ -153,7 +156,7 @@ async def run_sample(dsn, port):
         signing_key = ec.generate_private_key(ec.SECP256R1())
         issuer = 'https://sample.homescout.local/auth/v1'
         verifier = AccessTokenVerifier(audience='authenticated', issuer=issuer, signing_key=signing_key.public_key())
-        channel = ActionChannel(store, verifier, UIAgentAction(), origins=[f'chrome-extension://{extension_id}'])
+        channel = ActionChannel(store, verifier, SimpleNamespace(responder=dummy_response), origins=[f'chrome-extension://{extension_id}'])
         events = []
 
         class Collector(logging.Handler):
@@ -267,7 +270,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dsn', default=os.environ.get('APARTMENT_ACTION_TEST_DSN'))
     parser.add_argument('--port', type=int, default=58443)
+    parser.add_argument('--offline-queue', action='store_true', help='Run embedded SQL and isolated Chromium queue/collection fixtures, without an LLM or database server')
     args = parser.parse_args()
+    if args.offline_queue:
+        subprocess.run(['node', 'backend/tests/queue_persistence_check.mjs'], cwd=ROOT, check=True)
+        subprocess.run(['node', 'scripts/agentActionsBrowserCheck.mjs'], cwd=ROOT / 'frontend', check=True)
+        return
     if not args.dsn:
         parser.error('Set APARTMENT_ACTION_TEST_DSN to a disposable loopback homescout_* database')
     try:

@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from src.core.logging import APARTMENT_SEARCH_LOGGER_NAME
 from src.exceptions.apartment_search_sites import ActionProtocolError, ActionStoreError
-from src.schemas.apartment_ui_action import ActionIdentity, ActionRecord, ActionRequest, UIActionMessage
+from src.schemas.apartment_ui_action import ActionHeader, ActionIdentity, ActionRecord, ActionRequest, UIActionMessage
 
 logger = logging.getLogger(APARTMENT_SEARCH_LOGGER_NAME)
 
@@ -21,12 +21,18 @@ class ApartmentActionStore:
 
     async def _call(self, operation, user_id=None, identity=None, payload=None):
         try:
-            response = await self.client.rpc("apartment_ui_action_operation", {
+            arguments = {
                 "p_operation": operation, "p_user_id": str(user_id) if user_id else None,
                 "p_task_id": str(identity.task_id) if identity else None,
                 "p_ss_id": str(identity.ss_id) if identity and getattr(identity, "ss_id", None) else None,
                 "p_payload": payload or {},
-            }).execute()
+            }
+            rpc = "apartment_ui_action_operation"
+            if operation == "input":
+                rpc = "apartment_ui_action_input"
+                arguments.pop("p_operation")
+                arguments.pop("p_payload")
+            response = await self.client.rpc(rpc, arguments).execute()
             body = response.data
             if not isinstance(body, dict) or not ({"value", "reject"} & body.keys()):
                 raise ValueError("Invalid action store response")
@@ -69,6 +75,28 @@ class ApartmentActionStore:
 
     async def read_action(self, user_id: UUID, identity: ActionIdentity) -> ActionRecord:
         return self._record((await self._call("read", user_id, identity))["value"])
+
+    async def read_request(self, user_id: UUID, identity: ActionIdentity) -> ActionRequest:
+        """Recovery only. Normal processing passes the decoded request from memory."""
+        logger.info(json.dumps({"event": "apartment.action_input_recovery_requested", "task_id": str(identity.task_id),
+                                "ss_id": str(identity.ss_id), "user_id": str(user_id)}))
+        body = await self._call("input", user_id, identity)
+        try:
+            value = body["value"]
+            screenshot = bytes.fromhex(value["screenshot_hex"])
+            header = ActionHeader(
+                type="action", task_id=identity.task_id, ss_id=identity.ss_id,
+                requirements=value["requirements"], target_site=value["target_site"],
+                image_size=len(screenshot),
+                element_map_size=len(json.dumps(value["element_map"], separators=(",", ":"), ensure_ascii=False).encode()),
+            )
+            recovered = ActionRequest(header=header, screenshot=screenshot,
+                                      element_map=value["element_map"], fingerprint=value["fingerprint"])
+            logger.info(json.dumps({"event": "apartment.action_input_recovered", "task_id": str(identity.task_id), "ss_id": str(identity.ss_id),
+                                    "user_id": str(user_id), "image_bytes": len(screenshot), "has_workflow": "workflow" in value["element_map"]}))
+            return recovered
+        except (KeyError, ValueError, TypeError) as exc:
+            raise ActionStoreError("Invalid saved UI-agent input") from exc
 
     async def finish(self, record: ActionRecord, result: UIActionMessage | None, failure_reason=None) -> ActionRecord:
         body = await self._call("finish", record.user_id, record, {

@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from src.core.logging import APARTMENT_SEARCH_LOGGER_NAME, run_id_var
-from src.exceptions.apartment_search_sites import ProcessingUnavailableError, TaskStoreError
+from src.exceptions.apartment_search_sites import ProcessingUnavailableError, TaskStoreError, TaskConflictError, ApartmentTaskError
+from src.schemas.apartment_collection import CollectionSave, SaveAcknowledgement, StuckReport, MAX_SAVE_BYTES
 from src.schemas.apartment_search_sites import (
     AnalysisCallable, AnalysisHandoff, AnalysisOutcome, ExtensionDirective, ExtensionEvent,
     StartTaskRequest, TaskReference, TaskResults, TaskStatus,
@@ -29,9 +30,10 @@ class _Execution:
 
 
 class ApartmentSearchCoordinator:
-    def __init__(self, store: ApartmentTaskStore, *, analyze: AnalysisCallable | None = None):
+    def __init__(self, store: ApartmentTaskStore, *, analyze: AnalysisCallable | None = None,
+                 ui_agent_action: UIAgentAction | None = None):
         self._store = store
-        self.ui_agent_action = UIAgentAction()
+        self.ui_agent_action = ui_agent_action
         self._analyze = analyze
         self._tasks: dict[UUID, _Execution] = {}
         self._closing = False
@@ -41,10 +43,32 @@ class ApartmentSearchCoordinator:
         return self._tasks
 
     async def start_task(self, user_id: UUID, request: StartTaskRequest) -> TaskReference:
-        if self._analyze is None or self._closing:
+        if self._closing or (self._analyze is None and self.ui_agent_action is None):
             raise ProcessingUnavailableError("Analysis is not configured or is shutting down")
         canonical = json.dumps(request.input.model_dump(mode="json") if request.input else None, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return await self._store.create_or_replay(user_id, request, hashlib.sha256(canonical.encode()).hexdigest())
+
+    async def save_collection(self, user_id: UUID, task_id: UUID, request: CollectionSave) -> SaveAcknowledgement:
+        # Bound work before crossing the database boundary; data is raw evidence, not TaskResults.
+        payload_bytes = len(request.model_dump_json().encode())
+        logger.info(json.dumps({"event": "apartment.collection_save_received", "task_id": str(task_id), "user_id": str(user_id),
+                                "kind": request.kind,
+                                "entries": len(request.entries) if request.kind == "queue" else len(request.listings), "payload_bytes": payload_bytes}))
+        if payload_bytes > MAX_SAVE_BYTES:
+            raise TaskConflictError("Final collection exceeds the 64 MiB save limit; coverage is incomplete",
+                                    code="collection_too_large", task_id=task_id)
+        saved = await self._store.save_collection(user_id, task_id, request)
+        if request.kind == "data" and self._analyze is not None and not self._closing:
+            try:
+                await self.handle_extension_event(user_id, task_id, ExtensionEvent(status="done", stage="Collected data saved; analyzing"))
+            except ApartmentTaskError as exc:
+                # The evidence commit remains valid even when the independent handoff fails.
+                logger.warning(json.dumps({"event": "apartment.collection_handoff_unavailable", "task_id": str(task_id),
+                                           "user_id": str(user_id), "code": exc.code}))
+        return saved
+
+    async def report_stuck(self, user_id: UUID, task_id: UUID, report: StuckReport) -> TaskReference:
+        return await self._store.report_stuck(user_id, task_id, report)
 
     async def handle_extension_event(self, user_id: UUID, task_id: UUID, event: ExtensionEvent) -> ExtensionDirective:
         update = await self._store.apply_extension_event(user_id, task_id, event,

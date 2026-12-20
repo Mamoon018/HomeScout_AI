@@ -52,3 +52,11 @@ class ActionProtocolError(Exception):
 
 class ActionStoreError(Exception):
     """A durable outcome could not be established."""
+
+
+class UIAgentProviderError(Exception):
+    """The configured image-provider chain could not produce a UI action."""
+
+    def __init__(self, message: str, *, stage: str):
+        super().__init__(message)
+        self.stage = stage

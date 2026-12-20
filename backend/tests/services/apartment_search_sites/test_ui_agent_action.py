@@ -5,36 +5,43 @@ import json
 import struct
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from PIL import Image
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from src.app.api.routes.ui_agent_action import router
 from src.exceptions.apartment_search_sites import ActionProtocolError, ActionStoreError
-from src.schemas.apartment_ui_action import ActionRecord, UIActionMessage, decode_action_frame, PNG_SIGNATURE
+from src.schemas.apartment_ui_action import ActionRecord, UIActionMessage, decode_action_frame
 from src.services.apartment_search_sites.action_channel import ActionChannel
-from src.services.apartment_search_sites.ui_agent_action import UIAgentAction, dummy_response
+from src.services.apartment_search_sites.ui_agent_action import dummy_response
 from tests.conftest import make_access_token_verifier, mint_access_token
 
 TASK, SS, USER = uuid4(), uuid4(), uuid4()
 ORIGIN = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+_png = BytesIO()
+Image.new("RGB", (900, 600), "#f6f7ed").save(_png, format="PNG")
+SCREENSHOT = _png.getvalue()
 
 
 def binary_frame(**changes):
-    elements = json.dumps({"task_id": str(TASK), "ss_id": str(SS), "data": {"content": "fixture"}}).encode()
-    header = {"type": "action", "task_id": str(TASK), "ss_id": str(SS), "image_size": len(PNG_SIGNATURE),
+    elements = json.dumps({"task_id": str(TASK), "ss_id": str(SS), "data": {"content": '[0]<button>Apply</button>', "element_ids": [0]}}).encode()
+    header = {"type": "action", "task_id": str(TASK), "ss_id": str(SS), "image_size": len(SCREENSHOT),
               "element_map_size": len(elements), "requirements": "A flat near the river 日本", "target_site": "https://www.apartments.com/", **changes}
     encoded = json.dumps(header, ensure_ascii=False).encode()
-    return struct.pack("!I", len(encoded)) + encoded + PNG_SIGNATURE + elements
+    return struct.pack("!I", len(encoded)) + encoded + SCREENSHOT + elements
 
 
 class TransportStore:
     """Protocol fixture, not evidence for PostgreSQL atomicity or constraints."""
     def __init__(self):
         self.records = {}
+        self.requests = {}
         self.saves = 0
         self.fail_save = False
         self.fail_finish = False
@@ -52,6 +59,7 @@ class TransportStore:
             raise ActionStoreError()
         await self.read_owned_task(user_id, request.header.task_id)
         key = request.header.key
+        self.requests.setdefault(key, request)
         if key not in self.records:
             self.saves += 1
             self.records[key] = ActionRecord(task_id=TASK, ss_id=SS, user_id=USER, status="Pending",
@@ -63,6 +71,10 @@ class TransportStore:
         if identity.key not in self.records:
             raise ActionProtocolError("ACTION_NOT_FOUND", task_id=identity.task_id, ss_id=identity.ss_id)
         return self.records[identity.key]
+
+    async def read_request(self, user_id, identity):
+        await self.read_owned_task(user_id, identity.task_id)
+        return self.requests[identity.key]
 
     async def finish(self, record, result, failure_reason=None):
         if self.fail_finish:
@@ -79,13 +91,13 @@ def application(responder=None, **options):
     store = TransportStore()
     calls = []
 
-    async def respond(record):
+    async def respond(record, request):
         calls.append(record.key)
         if responder:
             return await responder(record)
         return UIActionMessage(task_id=record.task_id, ss_id=record.ss_id, text="fixture")
 
-    channel = ActionChannel(store, make_access_token_verifier(), UIAgentAction(respond), origins=[ORIGIN], **options)
+    channel = ActionChannel(store, make_access_token_verifier(), SimpleNamespace(responder=respond), origins=[ORIGIN], **options)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -114,7 +126,7 @@ def authenticate(socket, user=USER):
 def test_binary_utf8_lengths_and_map_identity():
     request = decode_action_frame(binary_frame())
     assert request.header.requirements.endswith("日本")
-    assert request.screenshot == PNG_SIGNATURE
+    assert request.screenshot == SCREENSHOT
     assert request.element_map["ss_id"] == str(SS)
 
 
@@ -315,6 +327,7 @@ async def test_restart_recovers_pending_record_without_a_socket():
     app, channel, store, calls = application()
     record = ActionRecord(task_id=TASK, ss_id=SS, user_id=USER, status='Pending', ready_at=datetime.now(timezone.utc))
     store.records[record.key] = record
+    store.requests[record.key] = decode_action_frame(binary_frame())
     channel.start()
     try:
         async with asyncio.timeout(1):
