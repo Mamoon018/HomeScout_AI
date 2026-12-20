@@ -12,12 +12,8 @@ describe('authApi.getUserWelcome', () => {
   })
 
   it('gets the same-origin welcome path with credentials included', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ message: 'Welcome Demo User!' }),
-    })
-    globalThis.fetch = fetchMock
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ message: 'Welcome Demo User!' }))
+    vi.stubGlobal('fetch', fetchMock)
 
     const result = await getUserWelcome()
 
@@ -43,30 +39,18 @@ describe('authApi.getUserWelcome', () => {
 
       if (url === '/auth/refresh' && method === 'POST') {
         refreshCalls += 1
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ message: 'Session refreshed' }),
-        })
+        return Promise.resolve(Response.json({ message: 'Session refreshed' }))
       }
 
       if (url === '/api/user_welcome' && method === 'GET') {
         welcomeCalls += 1
         if (welcomeCalls === 1) {
-          return Promise.resolve({
-            ok: false,
-            status: 401,
-            json: async () => ({
+          return Promise.resolve(Response.json({
               error: 'Not authenticated',
               code: 'token_expired',
-            }),
-          })
+            }, { status: 401 }))
         }
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ message: 'Welcome Demo User!' }),
-        })
+        return Promise.resolve(Response.json({ message: 'Welcome Demo User!' }))
       }
 
       return Promise.reject(new Error(`Unexpected fetch: ${url} ${method}`))
@@ -91,11 +75,7 @@ describe('authApi.getUserWelcome', () => {
 
       if (url === '/api/user_welcome' && method === 'GET') {
         welcomeCalls += 1
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ message: 'Welcome Demo User!' }),
-        })
+        return Promise.resolve(Response.json({ message: 'Welcome Demo User!' }))
       }
 
       return Promise.reject(new Error(`Unexpected fetch: ${url} ${method}`))
@@ -117,22 +97,14 @@ describe('authApi.getUserWelcome', () => {
       const method = init?.method ?? 'GET'
 
       if (url === '/auth/refresh' && method === 'POST') {
-        return Promise.resolve({
-          ok: false,
-          status: 401,
-          json: async () => ({ error: 'Not authenticated' }),
-        })
+        return Promise.resolve(Response.json({ error: 'Not authenticated' }, { status: 401 }))
       }
 
       if (url === '/api/user_welcome' && method === 'GET') {
-        return Promise.resolve({
-          ok: false,
-          status: 401,
-          json: async () => ({
+        return Promise.resolve(Response.json({
             error: 'Not authenticated',
             code: 'token_expired',
-          }),
-        })
+          }, { status: 401 }))
       }
 
       return Promise.reject(new Error(`Unexpected fetch: ${url} ${method}`))

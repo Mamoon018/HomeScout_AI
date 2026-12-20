@@ -11,7 +11,7 @@ const url = 'https://www.apartments.com/fixture/abc1234/'
 async function fixture(stuck = false) {
   const store = executionStoreFixture(), events: string[] = []
   await store.acceptInput({ task_id, key, origin: 'https://localhost:5173', frontend_tab_id: 7, input: { version: 1, requirements: 'Offline workflow', target_sites: ['https://www.apartments.com/'] } })
-  const initial = await store.updateWorkflow(task_id, state => state)
+  await store.updateWorkflow(task_id, state => state)
   async function capture() {
     await store.saveCapture({ task_id, ss_id: crypto.randomUUID(), status: 'completed', target_site: 'https://www.apartments.com/', compact_element_map_file: 'map.json',
       listing_links: [{ element_id: 12, href: url }], workflow: workflowInput((await store.getWorkflow(task_id))!) })

@@ -6,9 +6,9 @@ describe('apiClient refresh deduplication', () => {
 
   it('bounds refresh waiting by the original total operation deadline', async () => {
     vi.useFakeTimers()
-    const fetcher = vi.fn(async (path: RequestInfo | URL) => {
+    const fetcher = vi.fn<typeof fetch>(async (path) => {
       if (String(path) === '/auth/refresh') return new Promise<Response>(() => {})
-      return { ok: false, status: 401, json: async () => ({ code: 'token_expired' }) } as Response
+      return Response.json({ code: 'token_expired' }, { status: 401 })
     })
     vi.stubGlobal('fetch', fetcher)
     try {
@@ -36,30 +36,18 @@ describe('apiClient refresh deduplication', () => {
 
       if (url === '/auth/refresh' && method === 'POST') {
         refreshCalls += 1
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ message: 'Session refreshed' }),
-        })
+        return Promise.resolve(Response.json({ message: 'Session refreshed' }))
       }
 
       if (url === '/api/user_welcome' && method === 'GET') {
         welcomeCalls += 1
         if (welcomeCalls === 1) {
-          return Promise.resolve({
-            ok: false,
-            status: 401,
-            json: async () => ({
+          return Promise.resolve(Response.json({
               error: 'Not authenticated',
               code: 'token_expired',
-            }),
-          })
+            }, { status: 401 }))
         }
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ message: 'Welcome Demo User!' }),
-        })
+        return Promise.resolve(Response.json({ message: 'Welcome Demo User!' }))
       }
 
       return Promise.reject(new Error(`Unexpected fetch: ${url} ${method}`))
@@ -87,13 +75,9 @@ describe('apiClient refresh deduplication', () => {
       const url = String(input)
       if (url === '/auth/refresh') {
         refreshCalls += 1
-        return new Promise((resolve) => {
+        return new Promise<Response>((resolve) => {
           setTimeout(() => {
-            resolve({
-              ok: true,
-              status: 200,
-              json: async () => ({ message: 'Session refreshed' }),
-            })
+            resolve(Response.json({ message: 'Session refreshed' }))
           }, 50)
         })
       }
@@ -116,30 +100,18 @@ describe('apiClient refresh deduplication', () => {
       const method = init?.method ?? 'GET'
 
       if (url === '/auth/refresh' && method === 'POST') {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ message: 'Session refreshed' }),
-        })
+        return Promise.resolve(Response.json({ message: 'Session refreshed' }))
       }
 
       if (url === '/api/user_welcome') {
         welcomeCalls += 1
         if (welcomeCalls === 1) {
-          return Promise.resolve({
-            ok: false,
-            status: 401,
-            json: async () => ({
+          return Promise.resolve(Response.json({
               error: 'Not authenticated',
               code: 'token_expired',
-            }),
-          })
+            }, { status: 401 }))
         }
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ message: 'Welcome Demo User!' }),
-        })
+        return Promise.resolve(Response.json({ message: 'Welcome Demo User!' }))
       }
 
       return Promise.reject(new Error(`Unexpected fetch: ${url}`))
@@ -163,37 +135,21 @@ describe('apiClient refresh deduplication', () => {
 
       if (url === '/auth/refresh' && method === 'POST') {
         refreshCalls += 1
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ message: 'Session refreshed' }),
-        })
+        return Promise.resolve(Response.json({ message: 'Session refreshed' }))
       }
 
       if (url === '/api/user_welcome' && method === 'GET') {
         welcomeCalls += 1
         if (welcomeCalls === 1) {
-          return Promise.resolve({
-            ok: false,
-            status: 401,
-            json: async () => ({
+          return Promise.resolve(Response.json({
               error: 'Not authenticated',
               code: 'token_expired',
-            }),
-          })
+            }, { status: 401 }))
         }
         if (welcomeCalls === 2) {
-          return Promise.resolve({
-            ok: false,
-            status: 401,
-            json: async () => ({ error: 'Not authenticated' }),
-          })
+          return Promise.resolve(Response.json({ error: 'Not authenticated' }, { status: 401 }))
         }
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ message: 'Welcome Demo User!' }),
-        })
+        return Promise.resolve(Response.json({ message: 'Welcome Demo User!' }))
       }
 
       return Promise.reject(new Error(`Unexpected fetch: ${url} ${method}`))
