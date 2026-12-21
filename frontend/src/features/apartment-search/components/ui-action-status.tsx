@@ -1,5 +1,6 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import type { ActionDelivery, UIAction } from '../types/actionProtocol'
+import { isBrowserAction } from '../utils/uiAgentSteps'
 
 function describeAction(action: UIAction) {
   switch (action.action) {
@@ -18,14 +19,14 @@ function describeAction(action: UIAction) {
   }
 }
 
-export function isBrowserAction(action?: UIAction) {
-  return !!action && ['type', 'click', 'select', 'press', 'scroll', 'navigate', 'back'].includes(action.action)
-}
-
 const labels = { sending: 'Sending capture', acknowledged: 'Waiting for the agent decision', executed: 'Action dispatched', failed: 'Action unavailable', uncertain: 'Dispatch could not be confirmed' }
-export function UIActionStatus({ delivery }: { delivery: ActionDelivery | null }) {
+export function UIActionStatus({ delivery, taskEnded = false, terminationReason }: {
+  delivery: ActionDelivery | null; taskEnded?: boolean; terminationReason?: string
+}) {
   const browserAction = isBrowserAction(delivery?.action)
-  const status = !delivery ? 'Waiting for the agent decision'
+  const pendingEnded = (taskEnded || delivery?.terminal) && !delivery?.action
+  const status = pendingEnded ? 'Task ended — no agent decision received.'
+    : !delivery ? 'Waiting for the agent decision'
     : delivery.terminal ? 'Search stopped before completion'
     : delivery.status === 'executed' && delivery.action && !browserAction ? 'Workflow decision processed'
     : labels[delivery.status]
@@ -33,6 +34,7 @@ export function UIActionStatus({ delivery }: { delivery: ActionDelivery | null }
     <CardHeader><CardTitle>2. Action</CardTitle><CardDescription>The command chosen from the before-action screenshot.</CardDescription></CardHeader>
     <CardContent className="flex flex-col gap-3">
       <p role={delivery?.status === 'failed' || delivery?.status === 'uncertain' ? 'alert' : 'status'}>{status}</p>
+      {pendingEnded && terminationReason && <p className="text-muted-foreground">{terminationReason}</p>}
       {delivery?.action && <p>{describeAction(delivery.action)}</p>}
       {delivery?.status === 'executed' && <p className="text-sm text-muted-foreground">{browserAction
         ? 'The browser received the command. See Outcome for verification.'

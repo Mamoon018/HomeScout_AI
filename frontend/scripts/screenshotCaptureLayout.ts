@@ -1,6 +1,7 @@
 import type { PageController } from '@page-agent/page-controller'
 import { captureLayoutDiagnostic, captureLayoutError } from '../../browser-extension/src/captureLayoutDiagnostics'
 import { ANNOTATION_CONTAINER_ID, renderScreenshotAnnotations, targetRects, validateScreenshotAnnotations, type AnnotationElements } from './screenshotAnnotations'
+import { createCaptureActivityLogger, type CaptureActivityRunner } from '../../browser-extension/src/captureActivity'
 
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 const indexedElements = (controller: PageController) => new Map(
@@ -81,13 +82,16 @@ export async function clearScreenshotAnnotations(controller: PageController) {
   document.getElementById(ANNOTATION_CONTAINER_ID)?.remove()
 }
 
-async function waitForStableTargets(elements: AnnotationElements) {
-  const deadline = performance.now() + 1500
+async function waitForStableTargets(elements: AnnotationElements, deadline: number) {
+  let controls = activeControls()
   let previous = layoutSnapshot(elements), matches = 0, lastChange: Error | null = null
   for (;;) {
     await pause(100)
     const current = layoutSnapshot(elements)
-    const change = layoutDifference(previous, current)
+    const nextControls = activeControls()
+    const inventoryChanged = controls.size !== nextControls.size || [...nextControls].some(node => !controls.has(node))
+    const change = layoutDifference(previous, current) ?? (inventoryChanged ? captureLayoutError('CONTROL_SET_CHANGED', undefined, 'active_inventory') : null)
+    controls = nextControls
     matches = change ? 0 : matches + 1
     if (change) lastChange = change
     if (matches >= 2) return current // Three matching observations, not a fixed sleep.
@@ -135,28 +139,47 @@ function watchLayout(elements: AnnotationElements, baseline: LayoutSnapshot) {
   }
 }
 
-export async function beginStableCapture(controller: PageController) {
-  await clearScreenshotAnnotations(controller)
-  await controller.getBrowserState()
-  const initial = indexedElements(controller)
-  await clearScreenshotAnnotations(controller)
-  const baseline = await waitForStableTargets(initial)
-  const guard = watchLayout(initial, baseline)
-  try {
-    // Refresh descriptions and indexes after settling, then preserve this exact map.
-    const state = await controller.getBrowserState()
-    const elements = indexedElements(controller)
-    if (elements.size !== initial.size || [...elements].some(([id, entry]) => initial.get(id)?.node !== entry.node)) throw captureLayoutError('CONTROL_SET_CHANGED')
-    guard.validate()
-    await clearScreenshotAnnotations(controller)
-    renderScreenshotAnnotations(elements)
-    await painted()
-    const validate = () => { guard.validate(); validateScreenshotAnnotations(elements); return true }
-    validate()
-    return { state, elements, validate, stop: guard.stop }
-  } catch (error) {
-    guard.stop()
-    await clearScreenshotAnnotations(controller)
-    throw error
+export async function beginStableCapture(controller: PageController,
+  activity: CaptureActivityRunner = createCaptureActivityLogger({ source: 'page' })) {
+  await activity('clear_previous_annotations', () => clearScreenshotAnnotations(controller))
+  await activity('index_elements', () => controller.getBrowserState())
+  let initial = indexedElements(controller)
+  const deadline = performance.now() + 1500
+  for (;;) {
+    await activity('clear_index_highlights', () => clearScreenshotAnnotations(controller))
+    const baseline = await activity('wait_for_layout_stability', () => waitForStableTargets(initial, deadline))
+    const guard = watchLayout(initial, baseline)
+    try {
+      // Refresh descriptions and indexes after settling, then preserve this exact map.
+      const state = await activity('refresh_element_index', () => controller.getBrowserState())
+      const elements = indexedElements(controller)
+      if (elements.size !== initial.size || [...elements].some(([id, entry]) => initial.get(id)?.node !== entry.node)) {
+        const oldNodes = new Set([...initial.values()].map(entry => entry.node))
+        const newNodes = new Set([...elements.values()].map(entry => entry.node))
+        console.info(JSON.stringify({ event: 'apartment.extension.capture_index_difference',
+          ...(globalThis as { __homeScoutCaptureTrace?: object }).__homeScoutCaptureTrace,
+          initial_count: initial.size, refreshed_count: elements.size,
+          added_count: [...newNodes].filter(node => !oldNodes.has(node)).length,
+          removed_count: [...oldNodes].filter(node => !newNodes.has(node)).length,
+          remapped_count: [...elements].filter(([id, entry]) => oldNodes.has(entry.node) && initial.get(id)?.node !== entry.node).length }))
+        if (performance.now() >= deadline) throw captureLayoutError('CONTROL_SET_CHANGED', undefined, 'index_never_converged')
+        // Rebase and settle the refreshed inventory instead of spending a whole
+        // screenshot retry on controls that arrived during the first settling wait.
+        guard.stop()
+        initial = elements
+        continue
+      }
+      guard.validate()
+      await activity('clear_refreshed_highlights', () => clearScreenshotAnnotations(controller))
+      await activity('apply_annotations', () => renderScreenshotAnnotations(elements))
+      await activity('paint_annotations', () => painted())
+      const validate = () => { guard.validate(); validateScreenshotAnnotations(elements); return true }
+      await activity('validate_annotated_layout', () => validate())
+      return { state, elements, validate, stop: guard.stop }
+    } catch (error) {
+      guard.stop()
+      await activity('cleanup_failed_layout', () => clearScreenshotAnnotations(controller))
+      throw error
+    }
   }
 }

@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, StrictInt, model_validator
+from pydantic import Field, StrictBool, StrictInt, model_validator
 
 from src.schemas.apartment_search_sites import Contract
 from src.schemas.apartment_target_sites import is_supported_source_url
@@ -77,6 +77,26 @@ class DataSave(Contract):
     def unique_outcomes(self):
         if len({e.url for e in self.listings}) != len(self.listings):
             raise ValueError("Each queued listing requires exactly one outcome")
+        return self
+
+
+class QueueGeocoding(Contract):
+    """Server-owned enrichment, joined to the authoritative queue by exact URL."""
+
+    url: str = Field(min_length=1, max_length=8192)
+    address: str | None = Field(default=None, min_length=1, max_length=1000)
+    latitude: float | None = Field(default=None, ge=-90, le=90, allow_inf_nan=False, strict=True)
+    longitude: float | None = Field(default=None, ge=-180, le=180, allow_inf_nan=False, strict=True)
+    partial_match: StrictBool | None = None
+    geocoding_status: Literal["available", "no_address", "no_results", "error", "timeout", "capture_failed"]
+
+    @model_validator(mode="after")
+    def coordinate_outcome(self):
+        if self.geocoding_status == "available":
+            if not self.address or not self.address.strip() or self.latitude is None or self.longitude is None:
+                raise ValueError("Available geocoding requires an address and both coordinates")
+        elif self.latitude is not None or self.longitude is not None or self.partial_match is not None:
+            raise ValueError("Unresolved geocoding requires null coordinates and partial_match")
         return self
 
 

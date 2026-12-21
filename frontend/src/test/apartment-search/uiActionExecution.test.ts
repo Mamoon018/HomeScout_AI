@@ -38,7 +38,7 @@ it('executes once against captured identity and retains a durable receipt', asyn
   const f = await fixture()
   expect(await f.executor.execute(action)).toBe('executed')
   expect(await f.executor.execute(action)).toBe('executed')
-  expect(f.evaluate).toHaveBeenCalledTimes(2)
+  expect(f.evaluate).toHaveBeenCalledTimes(3)
   expect(f.evaluate.mock.calls[0][0]).toContain(key)
   expect((await f.store.getDelivery(task_id, ss_id))?.execution).toBe('executed')
   expect(f.api.debugger.detach).toHaveBeenCalledOnce()
@@ -62,7 +62,7 @@ it('refuses stale navigation before attaching or typing', async () => {
 it('verifies document identity through the captured helper when Chrome omits Tab.url', async () => {
   const f = await fixture(); (f.api.tabs.get as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 42 })
   expect(await f.executor.execute(action)).toBe('executed')
-  expect(f.evaluate).toHaveBeenCalledTimes(2)
+  expect(f.evaluate).toHaveBeenCalledTimes(3)
 })
 it('does not repeat an interrupted browser effect after restart', async () => {
   const f = await fixture(); await f.store.updateDelivery(action, { execution: 'executing' })
@@ -177,4 +177,22 @@ it.each([false, true])('permits an unqueued navigation candidate while blocking 
   await f.store.updateWorkflow(task_id, state => ({ ...state, phase: 'queue_discovery', entries: queued ? [{ url: href, ss_id }] : [] }))
   f.evaluate.mockResolvedValue({ success: true, x: 20, y: 30 } as { success: boolean })
   expect(await f.executor.execute({ type: 'action', task_id, ss_id, action: 'click', element_id: 0 })).toBe(queued ? 'failed' : 'executed')
+})
+
+
+it('uses browser editing and verifies retention before recording type execution', async () => {
+  const f = await fixture()
+  expect(await f.executor.execute(action)).toBe('executed')
+  const commands = vi.mocked(f.api.debugger.sendCommand).mock.calls
+  expect(commands).toContainEqual([expect.anything(), 'Input.insertText', { text: 'demo' }])
+  expect(f.evaluate.mock.calls.at(-1)?.[0]).toContain('verifyCapturedInput')
+})
+
+it('marks a rejected edit uncertain and never redispatches it', async () => {
+  const f = await fixture()
+  f.evaluate.mockResolvedValueOnce({ success: true }).mockResolvedValueOnce({ success: true }).mockRejectedValueOnce(new Error('INPUT_NOT_RETAINED'))
+  expect(await f.executor.execute(action)).toBe('uncertain')
+  expect(await f.executor.execute(action)).toBe('uncertain')
+  expect((await f.store.getDelivery(task_id, ss_id))?.reason).toBe('INPUT_NOT_RETAINED')
+  expect(vi.mocked(f.api.debugger.sendCommand).mock.calls.filter(([, method]) => method === 'Input.insertText')).toHaveLength(1)
 })

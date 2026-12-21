@@ -1,0 +1,316 @@
+.apartment-outlook {
+  color: var(--foreground);
+  min-width: 0;
+}
+
+.apartment-outlook h2, .apartment-outlook h3, .apartment-outlook p {
+  margin: 0;
+}
+
+.apartment-outlook h2 {
+  font-size: 18px;
+  line-height: 28px;
+  font-weight: 600;
+  color: var(--tracker-heading);
+}
+
+.apartment-outlook h3 {
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--tracker-heading);
+}
+
+.apartment-outlook p, .apartment-outlook legend, .apartment-outlook-section-heading > span, .apartment-outlook-pages {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+}
+
+.apartment-outlook-header {
+  display: flex;
+  grid-template-columns: minmax(200px, 1fr) minmax(0, 1.8fr);
+  gap: 24px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--fs-option-border);
+}
+
+.apartment-outlook-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--fs-accent);
+}
+
+.apartment-outlook-sites {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  margin: 0;
+}
+
+.apartment-outlook-sites legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  float: left;
+  width: 100%;
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--tracker-heading);
+}
+
+.apartment-outlook-choice-badge {
+  flex-shrink: 0;
+  border-radius: 9999px;
+  padding: 3px 8px;
+  background: #f3e5c7;
+  color: #755013;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.apartment-outlook .apartment-outlook-website-hint {
+  clear: both;
+  margin-bottom: 12px;
+  border-radius: 9px;
+  padding: 10px 12px;
+  background: #f6eddb;
+  color: #785923;
+}
+
+.apartment-outlook .apartment-outlook-site-status {
+  min-height: 30px;
+  padding-top: 12px;
+}
+
+.apartment-outlook-sites[data-has-selection='true'] .apartment-outlook-choice-badge,
+.apartment-outlook .apartment-outlook-sites[data-has-selection='true'] .apartment-outlook-website-hint {
+  background: #e3eddb;
+  color: #35571d;
+}
+
+.apartment-outlook .apartment-outlook-sites[data-has-selection='true'] .apartment-outlook-site-status {
+  color: #35571d;
+}
+
+.apartment-outlook-site-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  clear: both;
+  width: 100%;
+}
+
+.apartment-outlook-site {
+  min-width: 0;
+  border-bottom: 1px solid var(--fs-option-border);
+  clear: both;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--fs-option-border);
+  border-radius: 12px;
+  padding: 6px 10px;
+  background: var(--fs-option);
+}
+
+.apartment-outlook-site label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.apartment-outlook-site img {
+  flex: 0 0 90px;
+  width: 90px;
+  height: 22px;
+  object-fit: contain;
+  object-position: left center;
+}
+
+.apartment-outlook-site input {
+  margin-left: auto;
+  accent-color: var(--fs-accent);
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  order: -1;
+  margin: 0;
+}
+
+.apartment-outlook-site a {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px 0;
+  min-height: 24px;
+  font-size: 12px;
+  color: var(--fs-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  margin-left: auto;
+}
+
+.apartment-outlook-body {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  padding: 0;
+}
+
+.apartment-outlook-section-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.apartment-outlook-requirements, .apartment-outlook-results {
+  min-width: 0;
+}
+
+.apartment-outlook-list, .apartment-outlook-empty {
+  height: 150px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--fs-option-border) transparent;
+}
+
+.apartment-outlook-list {
+  margin: 8px 0 0;
+  padding: 0 8px 0 26px;
+  list-style-type: decimal;
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.apartment-outlook-list li {
+  padding-left: 4px;
+  padding-bottom: 5px;
+}
+
+.apartment-outlook-list li::marker {
+  color: var(--fs-accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.apartment-outlook .apartment-outlook-empty {
+  margin-top: 8px;
+  padding-top: 8px;
+}
+
+.apartment-outlook-pages {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 44px;
+  margin-top: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.apartment-outlook-pages > div {
+  display: flex;
+  gap: 4px;
+}
+
+.apartment-outlook button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--fs-option-border);
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fs-accent);
+  background: var(--fs-option);
+  cursor: pointer;
+}
+
+.apartment-outlook button:hover:not(:disabled) {
+  background: var(--fs-tile);
+  border-color: var(--fs-accent);
+}
+
+.apartment-outlook button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.apartment-outlook :focus-visible {
+  outline: 2px solid var(--fs-accent);
+  outline-offset: 3px;
+}
+
+.apartment-outlook-results > p {
+  margin-top: 3px;
+}
+
+.apartment-outlook-outputs {
+  display: flex;
+  flex-wrap: nowrap;
+  align-content: start;
+  gap: 0;
+  max-height: 180px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0 3px 4px 0;
+  flex-direction: column;
+  margin-top: 10px;
+}
+
+.apartment-outlook-outputs li {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 0;
+  border-radius: 0;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.apartment-outlook-outputs svg {
+  color: var(--fs-accent);
+}
+
+.apartment-outlook .apartment-outlook-note {
+  margin-top: 12px;
+}
+
+.apartment-outlook-body > section, .apartment-outlook-sites {
+  padding: 18px 20px;
+}
+
+.apartment-outlook-body > :not(:first-child) {
+  border-left: 1px solid var(--fs-option-border);
+}
+
+@media (max-width: 700px) {
+  .apartment-outlook-body { display: block; height: auto; }
+  .apartment-outlook-body > :not(:first-child) { border-left: 0; border-top: 1px solid var(--fs-option-border); }
+  .apartment-outlook-results { height: auto; display: block; }
+  .apartment-outlook-site-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .apartment-outlook-site a { margin-left: 0; }
+}

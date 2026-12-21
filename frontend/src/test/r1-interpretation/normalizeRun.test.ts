@@ -67,6 +67,7 @@ describe('normalizeRun', () => {
       }),
     )
     expect(view?.extraction).toEqual({
+      apartment_requirements: [],
       persona_facts: [],
       ambiguity_flags: [],
       explicit_categories: [{ name: 'gym', category_id: 0, characteristics: [] }],

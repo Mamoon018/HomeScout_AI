@@ -102,6 +102,18 @@ Only the extension needs rebuilding for these capture changes; reload the unpack
 extension after building. Previously injected capture helpers are upgraded on the next
 capture, without reusing their old index map.
 
+Capture now also watches the active control inventory while settling and rebases
+changed indexes within the bounded settling budget. `capture_index_difference`
+records added/removed/remapped counts. Text actions use CDP native editing and
+verify value retention; action spans trace preparation, dispatch and cleanup.
+An executed receipt does not prove a filter was applied. See
+[Filter_Capture_Investigation.md](Filter_Capture_Investigation.md) for reproduction,
+test-only effect checks, trace collection and remaining real-site validation.
+
+The [date/size follow-up](Date_Size_Filter_Followup.md) records the live datepicker
+reproduction, keyboard commit fix, current-value control metadata, and the
+agent's filter ledger. This iteration changes both extension and backend code.
+
 `node scripts/captureStabilityBrowserCheck.mjs` runs local CDP regression cases for ad
 expansion, DOM replacement, transient movement, new controls, misaligned overlays and
 never-settled layouts. It uses the same isolated Playwright tools as the other browser
@@ -199,7 +211,10 @@ table's target-site constraint before running a WG-Gesucht task.
 ### Docker frontend configuration
 
 Compose normally reads the project-root `.env`; Vite extension builds read
-`frontend/.env`. To keep the extension ID in `frontend/.env`, explicitly load
+`frontend/.env`. The local `docker-compose.override.yml` defaults the frontend
+build to the public development extension ID above, so ordinary local rebuilds
+keep the bridge enabled. Production builds using only `docker-compose.yml`
+still require an explicit ID. To use a custom extension ID in `frontend/.env`, explicitly load
 both files when building/recreating the Docker frontend (run at the repository root):
 
 ```powershell
@@ -221,6 +236,17 @@ top-level browser-provided tab/document identity. Unknown message fields are rej
 
 ## Runtime guarantees
 
+- After applying `20261221000000_extend_collecting_stall_window.sql`, collecting stalls
+  on status/latest reads when `last_seen` is older than 300 seconds. Waiting (600 seconds)
+  and analyzing (300 seconds) retain their existing entry-time limits.
+- A backend stop directive retains its state and causes local workflow cleanup without
+  a second `/stuck` request. A terminal conflict during a local stuck report is not retried;
+  transient reporting failures retain the existing bounded retries.
+- Annotated capture emits `apartment.extension.capture_activity` records with task ID,
+  screenshot ID, tab, attempt, source, activity, status and elapsed milliseconds. Starts
+  are emitted before awaited work; failures exclude raw error messages and payloads.
+  Page indexing/layout/annotation logs appear in the execution context, and outer CDP
+  activity logs appear in the extension worker. This iteration adds no capture heartbeat.
 - Frontend initiation: 60 seconds. Timeout never cancels extension creation.
 - Direct frontend status/cancel: 30 seconds total across refresh and retries.
 - Extension HTTP attempts: 180 seconds including body read. Chrome may terminate earlier.

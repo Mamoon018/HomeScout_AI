@@ -65,6 +65,7 @@ _SAMPLE_PAYLOAD = PayloadRecord(
     raw_text="seeded as after Mechanism 1",
 )
 _SAMPLE_EXTRACTED = ExtractedRequirements(
+    apartment_requirements=[],
     explicit_categories=[
         ExtractedCategory(category_id=0, name="vet", characteristics=["nearby", "for an older dog"]),
         ExtractedCategory(category_id=1, name="library", characteristics=["walkable"]),

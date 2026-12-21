@@ -12,18 +12,21 @@ const output = resolve(root, '.playwright-mcp/ui-agent-steps')
 await mkdir(output, { recursive: true })
 const css = (await Promise.all((await readdir(resolve(root, 'frontend/dist/assets'))).filter(name => name.endsWith('.css')).map(name => readFile(resolve(root, 'frontend/dist/assets', name), 'utf8')))).join('\n')
 const bundle = await build({ stdin: { contents: `
-  import React,{useEffect} from 'react';
+  import React,{useEffect,useState} from 'react';
   import {createRoot} from 'react-dom/client';
   import {UIAgentSteps} from './src/features/apartment-search/components/ui-agent-steps';
   import {useUIAgentSteps} from './src/features/apartment-search/hooks/useUIAgentSteps';
   const task_id='22345678-1234-4234-8234-123456789012',key='12345678-1234-4234-8234-123456789012';
   function Fixture(){
     const trace=useUIAgentSteps(task_id);
+    const [taskState,setTaskState]=useState('collecting');
     useEffect(()=>{window.traceFixture={step({id,previous,image,element}){
       trace.recordCapture({task_id,ss_id:id,status:'completed',target_site:'https://www.apartments.com/',compact_element_map_file:id+'.json',annotated_screenshot:image});
       trace.recordAction({protocol_version:1,kind:'ui_action',key,task_id,ss_id:id,status:'executed',action:{type:'action',task_id,ss_id:id,action:'click',element_id:element,input_ss_ids:previous?[previous,id]:[id],assessment:previous?{previous_ss_id:previous,status:'progress',reason:'The filter was applied successfully.'}:null}});
-    }}},[trace.recordCapture,trace.recordAction]);
-    return <main className="mx-auto max-w-5xl p-4"><UIAgentSteps trace={trace} progress="Applying and verifying search filters" error={null}/></main>;
+    },pending({id,image}){
+      trace.recordCapture({task_id,ss_id:id,status:'completed',target_site:'https://www.apartments.com/',compact_element_map_file:id+'.json',annotated_screenshot:image});
+    },terminate(id){trace.recordAction({protocol_version:1,kind:'ui_action',key,task_id,ss_id:id,status:'failed',terminal:true,reason:'Backend task stalled'})},end:setTaskState}},[trace.recordCapture,trace.recordAction]);
+    return <main className="mx-auto max-w-5xl p-4"><UIAgentSteps trace={trace} taskState={taskState} progress="Applying and verifying search filters" error={null}/></main>;
   }
   createRoot(document.getElementById('root')).render(<Fixture/>);
 `, loader: 'tsx', resolveDir: resolve(root, 'frontend'), sourcefile: 'ui-agent-trace-fixture.tsx' }, bundle: true, write: false,
@@ -42,6 +45,7 @@ let browser
 try {
   browser = await chromium.launch({ channel: 'chromium', headless: true })
   const context = await browser.newContext({ viewport: { width: 1200, height: 900 } })
+  await context.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort())
   const source = await context.newPage(), origin = `http://127.0.0.1:${server.address().port}`
   await source.goto(origin + '/apartment')
   const before = 'data:image/png;base64,' + (await source.screenshot()).toString('base64')
@@ -90,8 +94,27 @@ try {
   await page.screenshot({ path: resolve(output, 'mobile.png'), fullPage: true })
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Mobile layout must not overflow horizontally')
   assert.equal(await page.getByText('Column-2: collected listings info', { exact: true }).count(), 0)
+  await page.getByRole('button', { name: 'Follow latest', exact: true }).click()
+  const pendingId = randomUUID()
+  await page.evaluate(({ id, image }) => window.traceFixture.pending({ id, image }), { id: pendingId, image: before })
+  await page.getByText('Waiting for the agent decision', { exact: true }).waitFor()
+  await page.evaluate(() => window.traceFixture.end('stalled'))
+  await page.getByText('Task ended — no agent decision received.', { exact: true }).waitFor()
+  await page.getByText('Not verified', { exact: true }).waitFor()
+  assert.equal(await page.getByText(/Waiting for|Preparing this screenshot|Awaiting verification/).count(), 0)
+  assert.equal(await page.getByText('Applying and verifying search filters', { exact: true }).count(), 0)
+  assert.equal(await page.locator('img').count(), 1)
+  await page.screenshot({ path: resolve(output, 'terminal-mobile.png'), fullPage: true })
+  await page.setViewportSize({ width: 1200, height: 900 })
+  await page.screenshot({ path: resolve(output, 'terminal-desktop.png'), fullPage: true })
+  await page.evaluate(id => { window.traceFixture.end('collecting'); window.traceFixture.terminate(id) }, pendingId)
+  await page.getByText('Not verified', { exact: true }).waitFor()
+  assert.equal(await page.getByText('Action unavailable', { exact: true }).count(), 0)
+  assert.equal(await page.getByText(/Waiting for|Preparing this screenshot|Awaiting verification/).count(), 0)
+  await page.getByRole('button', { name: 'Previous', exact: true }).click()
+  await page.getByText('Click element 500.', { exact: true }).waitFor()
   assert.deepEqual(errors, [])
-  const result = { ok: true, steps: 23, displayedImages: 2, exactBeforeAfterPair: true, outcomeMatchesSelectedAction: true, pendingOutcomeShown: true, manualSelectionPreserved: true, boundedHeight: true, mobileOverflow: false }
+  const result = { ok: true, steps: 24, exactBeforeAfterPair: true, outcomeMatchesSelectedAction: true, pendingOutcomeShown: true, manualSelectionPreserved: true, boundedHeight: true, mobileOverflow: false, terminalPendingDecisionShown: true, extensionOnlyTerminationUnverified: true, historicalActionPreserved: true, liveApiCalls: false }
   await writeFile(resolve(output, 'result.json'), JSON.stringify(result, null, 2))
   console.log(JSON.stringify(result))
 } finally {

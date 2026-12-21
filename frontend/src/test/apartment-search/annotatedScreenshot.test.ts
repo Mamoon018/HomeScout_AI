@@ -1,7 +1,7 @@
 /// <reference types="chrome" />
 import { annotatedScreenshot, CAPTURE_ATTEMPTS } from '../../../../browser-extension/src/annotatedScreenshot'
 
-beforeEach(() => { vi.stubGlobal('__PROBE_TAGGER__', '/* bundled tagger */'); vi.spyOn(console, 'warn').mockImplementation(() => {}) })
+beforeEach(() => { vi.stubGlobal('__PROBE_TAGGER__', '/* bundled tagger */'); vi.spyOn(console, 'warn').mockImplementation(() => {}); vi.spyOn(console, 'info').mockImplementation(() => {}) })
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 function fixture(fail?: 'tag' | 'capture' | 'clean') {
@@ -43,6 +43,34 @@ it.each(['tag', 'capture'] as const)('cleans up after %s fails and propagates th
 
 it('reports cleanup failure instead of claiming a complete capture', async () => {
   await expect(annotatedScreenshot(fixture('clean').api, 42)).rejects.toThrow('Annotation cleanup failed')
+})
+
+it('identifies an unfinished screenshot command before it resolves, with capture correlation and elapsed time', async () => {
+  const { api, sendCommand } = fixture()
+  const original = sendCommand.getMockImplementation()!
+  let release!: (value: { data: string }) => void
+  const paused = new Promise<{ data: string }>(resolve => { release = resolve })
+  sendCommand.mockImplementation(async (...args) => args[1] === 'Page.captureScreenshot' ? paused : original(...args))
+  const trace = { task_id: 'task-fixture', ss_id: 'capture-fixture' }
+  const work = annotatedScreenshot(api, 42, trace)
+  const events = () => vi.mocked(console.info).mock.calls.map(([message]) => JSON.parse(message))
+  await vi.waitFor(() => expect(events().some(event => event.activity === 'capture_screenshot' && event.status === 'started')).toBe(true))
+  expect(events().some(event => event.activity === 'capture_screenshot' && event.status === 'completed')).toBe(false)
+  release({ data: 'PRIVATE-SCREENSHOT' })
+  await work
+  expect(events().find(event => event.activity === 'capture_screenshot' && event.status === 'completed')).toMatchObject({ ...trace, tab_id: 42, attempt: 1, duration_ms: expect.any(Number) })
+  expect(JSON.stringify(events())).not.toContain('PRIVATE-SCREENSHOT')
+})
+
+it('logs activity failure without exposing a raw error and retains the original exception', async () => {
+  const { api, sendCommand } = fixture()
+  const original = sendCommand.getMockImplementation()!
+  const failure = new Error('PRIVATE-PAGE-CONTENT')
+  sendCommand.mockImplementation(async (...args) => { if (args[1] === 'Page.captureScreenshot') throw failure; return original(...args) })
+  await expect(annotatedScreenshot(api, 42)).rejects.toBe(failure)
+  const events = vi.mocked(console.warn).mock.calls.map(([message]) => JSON.parse(message))
+  expect(events.find(event => event.activity === 'capture_screenshot')).toMatchObject({ status: 'failed', error_class: 'Error', attempt: 1 })
+  expect(JSON.stringify(events)).not.toContain('PRIVATE-PAGE-CONTENT')
 })
 
 it('discards the shifted image and map together and returns only a fresh accepted pair', async () => {
@@ -102,6 +130,7 @@ it('logs the exact reason, target and capture stage, and retains them after retr
   const trace = { task_id: 'task-fixture', ss_id: 'capture-fixture' }
   await expect(annotatedScreenshot(api, 42, trace)).rejects.toThrow('CAPTURE_LAYOUT_UNSTABLE:TARGET_MOVED:element=17:detail=y')
   const logs = vi.mocked(console.warn).mock.calls.map(([message]) => JSON.parse(message as string))
+    .filter(event => event.event === 'apartment.extension.capture_layout_rejected')
   expect(logs).toHaveLength(CAPTURE_ATTEMPTS)
   expect(logs[0]).toMatchObject({ event: 'apartment.extension.capture_layout_rejected', reason: 'TARGET_MOVED',
     element_id: 17, detail: 'y', tab_id: 42, stage: 'before_screenshot', attempt: 1, ...trace })

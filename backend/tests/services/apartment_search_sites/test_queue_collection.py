@@ -107,7 +107,10 @@ def test_phase_prompt_examples_match_the_executable_schema():
     from jsonschema import validate
     from src.services.apartment_search_sites.feature_prompts.ui_agent_actions import PHASE_EXAMPLES
     for phase, example in PHASE_EXAMPLES:
-        UIActionMessage.model_validate({key: value for key, value in example.items() if key != "target_ss_id"})
+        # Target identity and filter observations belong to the LLM-facing envelope,
+        # and are consumed separately before constructing the extension action.
+        UIActionMessage.model_validate({key: value for key, value in example.items()
+                                       if key not in {"target_ss_id", "filter_updates"}})
         validate(example, action_output_schema(phase))
 
 
@@ -173,7 +176,7 @@ async def test_failed_or_rejected_commit_never_becomes_ack(error, expected):
 async def test_shared_save_route_validates_and_authenticates_both_payloads():
     app = FastAPI()
     app.include_router(router)
-    store = SimpleNamespace(save_collection=AsyncMock(side_effect=lambda user, task, body:
+    store = SimpleNamespace(prepare_collection=AsyncMock(), save_collection=AsyncMock(side_effect=lambda user, task, body, **kwargs:
         SaveAcknowledgement(task_id=task, kind=body.kind, saved=True, successful=0, failed=0)))
     app.state.apartment_search_coordinator = ApartmentSearchCoordinator(store)
     transport = httpx.ASGITransport(app=app)
@@ -206,7 +209,7 @@ async def test_done_uses_atomic_data_gate_instead_of_legacy_event_rpc():
 
 async def test_committed_evidence_ack_survives_independent_analysis_handoff_failure():
     request = DataSave(kind="data", listings=[outcome("failure")])
-    store = SimpleNamespace(save_collection=AsyncMock(side_effect=lambda user, task, body:
+    store = SimpleNamespace(prepare_collection=AsyncMock(), save_collection=AsyncMock(side_effect=lambda user, task, body, **kwargs:
         SaveAcknowledgement(task_id=task, kind=body.kind, saved=True, successful=0, failed=0)),
         apply_extension_event=AsyncMock(side_effect=TaskStoreError("handoff unavailable")))
     coordinator = ApartmentSearchCoordinator(store, analyze=AsyncMock())

@@ -8,6 +8,7 @@ const UNAVAILABLE = {
   requirements: 'Enter your apartment requirements to enable search.',
 }
 const RECOVERY_ERRORS: Record<string, string> = {
+  extension_not_configured: UNAVAILABLE.extension,
   authentication_suspended: 'Authentication recovery is paused. Sign in if needed, then retry this initiation.',
   recovery_exhausted: 'Automatic recovery has paused. Retry initiation to resume the same request.',
   page_storage_failed: 'This tab could not save its recovery state. Allow site storage and retry.',

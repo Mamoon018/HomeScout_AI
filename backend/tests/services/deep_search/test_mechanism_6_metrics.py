@@ -179,6 +179,7 @@ def _state_after_mechanism_5(
     if inferred_categories is None:
         inferred_categories = [_inferred()]
     extracted = ExtractedRequirements(
+        apartment_requirements=[],
         explicit_categories=[
             ExtractedCategory(
                 category_id=category.category_id,

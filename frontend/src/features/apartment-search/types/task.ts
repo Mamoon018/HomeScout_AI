@@ -14,6 +14,9 @@ const timestampSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.
   return value.slice(0, 4) !== '0000' && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 19) === value.slice(0, 19)
 }, 'Invalid UTC timestamp')
 export const statusSchema = z.strictObject({ state: taskStateSchema, stage: boundedText(500).nullable(), updated_at: timestampSchema })
+/** Wire contract: backend ExtensionDirective; shared by extension progress consumers. */
+export const extensionDirectiveSchema = z.strictObject({ directive: z.enum(['continue', 'wait', 'stop']), state: taskStateSchema, updated_at: timestampSchema })
+export type TaskDirective = z.infer<typeof extensionDirectiveSchema>
 export const referenceSchema = statusSchema.extend({ task_id: z.uuid() })
 export const startSchema = z.strictObject({ idempotency_key: z.uuid(), input: inputSchema })
 // Task reservation precedes delivery of the user's brief in the receipt.

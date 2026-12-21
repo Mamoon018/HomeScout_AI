@@ -133,6 +133,7 @@ async def run_sample_extraction(raw_input: str) -> RequirementInterpretationStat
 
         _section("STAGE 4 - VALIDATED")
         print(extracted.model_dump_json(indent=2))
+        print(f"\napartment requirements: {len(extracted.apartment_requirements)}")
 
         state = interpretation.assemble_handoff(payload, extracted)
         _section("STAGE 5 - HANDOFF")

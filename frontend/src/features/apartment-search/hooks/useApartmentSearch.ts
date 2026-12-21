@@ -6,6 +6,7 @@ import { compareSnapshot, initialTaskState, taskReducer, type TaskAction } from 
 import { useTaskPolling, type PollingTarget } from '@/features/apartment-search/hooks/useTaskPolling'
 import type { ActionDelivery } from '../types/actionProtocol'
 import { useUIAgentSteps } from './useUIAgentSteps'
+import { clearPendingSearch, loadPendingSearch } from '@/features/apartment-search/utils/handoffStorage'
 
 type Options = { adapter?: ExtensionInitiationAdapter; api?: TaskApi; onUnauthenticated?: () => void; initiationTimeoutMs?: number }
 const uncertainCreation = (error: TaskFailure) => ['network', 'timeout', 'unavailable', 'invalid_response'].includes(error.kind)
@@ -52,6 +53,11 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
       send({ type: 'updates', unavailable: true })
     } else if (acceptance === 'accept' || acceptance === 'same') {
       send({ type: 'snapshot', snapshot })
+      // Finished attempts must not capture the next interpretation's start command.
+      if (isTerminal(snapshot.state)) {
+        try { sessionStorage.removeItem(SESSION_INTENT_KEY) }
+        catch { console.warn('apartment.recovery_cleanup_failed', { task_id: snapshot.task_id }) }
+      }
     }
     return acceptance
   }, [send])
@@ -136,7 +142,14 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
   }, [adapter, initiationTimeoutMs, acceptConfirmation, polling, send, failAuth])
 
   useEffect(() => {
-    if (!adapter) return
+    if (!adapter) {
+      try {
+        if (loadPendingSearch()) send({ type: 'failure', error: { kind: 'extension_unavailable', code: 'extension_not_configured' } })
+      } catch {
+        send({ type: 'failure', error: { kind: 'unavailable', code: 'page_storage_failed' } })
+      }
+      return
+    }
     const unsubscribeCapture = adapter.subscribeCapture?.(delivery => {
       if (alive.current && delivery.key === latest.current.intent?.idempotency_key && delivery.record.task_id === latest.current.task?.task_id) {
         setCapture(delivery.record); setCaptureError(null); uiAgentTrace.recordCapture(delivery.record)
@@ -172,14 +185,19 @@ export function useApartmentSearch({ adapter, api = apartmentApi, onUnauthentica
       }
     })
     try {
-      const saved = adapter.recover ? sessionStorage.getItem(SESSION_INTENT_KEY) : null
-      if (saved) {
-        const parsed = startSchema.safeParse(JSON.parse(saved))
+      const saved = sessionStorage.getItem(SESSION_INTENT_KEY)
+      const pending = loadPendingSearch()
+      if (saved || pending) {
+        const parsed = startSchema.safeParse(saved ? JSON.parse(saved) : pending)
         if (!parsed.success) throw new Error('invalid_session_intent')
+        // Persist ownership before consuming the command. StrictMode, reload and Back
+        // then recover the same key instead of creating a second search.
+        sessionStorage.setItem(SESSION_INTENT_KEY, JSON.stringify(parsed.data))
+        clearPendingSearch()
         generation.current++
         send({ type: 'start', intent: parsed.data })
         startGuard.current = true
-        void runIntent(parsed.data, generation.current, false, true)
+        void runIntent(parsed.data, generation.current, false, !!saved)
       }
     } catch {
       send({ type: 'failure', error: { kind: 'unavailable', code: 'page_storage_failed' } })

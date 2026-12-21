@@ -11,7 +11,7 @@ server process. This does not call an already-running uvicorn server. No schema 
 mock persistence, direct task writes, report files, or previous mechanisms are used.
 
 Default: all short scenarios. --scenario collection_stall/login_timeout/analysis_timeout
-uses the real 120/600/300 second deadlines. Rows remain in the development database.
+uses the real 300/600/300 second deadlines. Rows remain in the development database.
 """
 
 import argparse
@@ -52,7 +52,7 @@ INTENTS = {
     "late_analysis": ("start, done, await analysis, cancel, release original outcome", "original outcome discarded after cancellation"),
     "failure": ("start, done, failing simulator, status, results", "failed state and results rejected"),
     "reconnect": ("start, create fresh authenticated client, latest, status", "same persisted task identity"),
-    "collection_stall": ("start, record heartbeat, wait over 120 seconds, poll", "poll commits collecting-to-stalled"),
+    "collection_stall": ("start, record heartbeat, wait over 300 seconds, poll", "poll commits collecting-to-stalled"),
     "login_timeout": ("start, needs_login, record entry, wait over 600 seconds, poll", "poll commits waiting-to-stalled"),
     "analysis_timeout": ("start, done, hold analysis, wait over 300 seconds, poll", "poll commits analyzing-to-stalled"),
 }
@@ -267,7 +267,7 @@ class SampleRun:
                            confirmed=response.status_code == status.status_code == 200 and latest["task_id"] == tid, task_id=tid)
             else:
                 expected_state = "collecting"
-                seconds = 120
+                seconds = 300
                 if scenario == "login_timeout":
                     await self.event(tid,"needs_login","Sign in to Mock Leipzig Rentals A")
                     expected_state, seconds = "waiting_for_user", 600

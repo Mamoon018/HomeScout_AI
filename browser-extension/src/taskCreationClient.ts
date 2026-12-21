@@ -3,10 +3,12 @@ import { normalizeTaskError, type TaskHttpResponse } from '../../frontend/src/fe
 import { log } from './initiationLedger'
 import { saveAckSchema } from '../../frontend/src/features/apartment-search/types/actionProtocol'
 import type { SaveAck } from './queueDiscovery'
+import { BackendTaskEndedError, taskDirectiveSchema, type TaskDirective } from './taskDirective'
 
 export const EXTENSION_HTTP_TIMEOUT_MS = 180000
 export function createTaskCreationClient(facade: string, fetcher: typeof fetch = fetch) {
   let refresh: Promise<TaskHttpResponse> | null = null
+  const directives = new Map<string, TaskDirective>()
   async function request(path: string, key: string, body?: unknown, timeoutMs = EXTENSION_HTTP_TIMEOUT_MS): Promise<TaskHttpResponse> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -48,6 +50,9 @@ export function createTaskCreationClient(facade: string, fetcher: typeof fetch =
     },
     async reportStuck(taskId: string, key: string, body: { ss_id: string; phase: string; reason: string }) {
       const response = await authenticatedRequest(`/api/apartment-search/tasks/${taskId}/stuck`, key, body)
+      if (response.status === 409 && (response.data as { code?: string } | null)?.code === 'terminal_task') {
+        throw new BackendTaskEndedError()
+      }
       const parsed = referenceSchema.safeParse(response.data)
       if (!response.ok || !parsed.success || parsed.data.task_id !== taskId || parsed.data.state !== 'failed') throw new Error('STUCK_NOT_CONFIRMED')
       return parsed.data
@@ -63,9 +68,13 @@ export function createTaskCreationClient(facade: string, fetcher: typeof fetch =
         refresh ??= request('/auth/refresh', key, undefined, 10000).finally(() => { refresh = null })
         if ((await refresh).ok) response = await request(path, key, { status: 'working', stage }, 10000)
       }
-      const directive = (response.data as { directive?: string } | null)?.directive
-      return response.ok && directive === 'continue' ? 'continue' : response.ok && directive === 'stop' ? 'stop' : 'unavailable'
+      const parsed = taskDirectiveSchema.safeParse(response.data)
+      if (!response.ok || !parsed.success) return 'unavailable'
+      directives.set(taskId, parsed.data)
+      log('backend_task_directive_received', key, { task_id: taskId, directive: parsed.data.directive, state: parsed.data.state, updated_at: parsed.data.updated_at })
+      return parsed.data.directive === 'wait' ? 'unavailable' : parsed.data.directive
     },
+    getTaskDirective(taskId: string) { return directives.get(taskId) },
     async submitCreation(intent: TaskReservation, reservePost: () => Promise<void>): Promise<TaskOutcome<TaskReference>> {
       await reservePost()
       let response = await request('/api/apartment-search/tasks', intent.idempotency_key, intent)

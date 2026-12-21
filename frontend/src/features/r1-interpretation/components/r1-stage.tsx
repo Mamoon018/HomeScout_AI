@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react'
 import { CheckIcon, ChevronDownIcon, TriangleAlertIcon } from 'lucide-react'
 
 import { ExtractionBoard } from '@/features/r1-interpretation/components/extraction-board'
+import { ApartmentOutlook } from '@/features/r1-interpretation/components/apartment-outlook'
 import { ExtractionSkeleton } from '@/features/r1-interpretation/components/extraction-skeleton'
 import { PlanResult } from '@/features/r1-interpretation/components/plan-result'
 import { RunNotice } from '@/features/r1-interpretation/components/run-notice'
@@ -16,6 +17,7 @@ import type {
   ClarificationAnswer,
   ClarificationQuestion,
 } from '@/features/search-progress/types/clarification'
+import type { TargetSite } from '@/features/apartment-search/types/targetSite'
 import { cn } from '@/lib/utils'
 
 import './r1.css'
@@ -26,6 +28,9 @@ const FOLD_DELAY = 1200
 const SLOW_AFTER_MS = 12_000
 
 type R1StageProps = {
+  site?: TargetSite | null
+  onSiteChange?: (site: TargetSite) => void
+  runId?: string | null
   phase: R1Phase
   /** Null until the run has saved the extraction step. */
   extraction: ExtractionOutput | null
@@ -54,6 +59,9 @@ type R1StageProps = {
  * When the run stops, the notice takes the place of whatever was still to come.
  */
 export function R1Stage({
+  site,
+  onSiteChange,
+  runId,
   phase,
   extraction,
   plan,
@@ -178,7 +186,7 @@ export function R1Stage({
             )}
           >
             {/* Generous padding keeps the panels' shadows and blur inside the clip. */}
-            <div className="-mx-8 -mb-8 min-h-0 overflow-hidden px-8 pb-14">
+            <div className="-mx-4 -mb-8 min-h-0 overflow-hidden px-4 pb-14 xl:-mx-8 xl:px-8">
               <ExtractionBoard
                 data={extraction}
                 phase={phase}
@@ -195,6 +203,10 @@ export function R1Stage({
           notice_('reading')
         )}
       </section>
+
+      {extraction !== null && (phase === 'planning' || done) ? (
+        <ApartmentOutlook key={runId} requirements={extraction.apartment_requirements} site={site} onSiteChange={onSiteChange} />
+      ) : null}
 
       {/* What I'll look for */}
       {showPlan ? (

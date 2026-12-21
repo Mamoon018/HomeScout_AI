@@ -8,14 +8,14 @@ const TERMINAL_COPY: Record<string, string> = { completed: 'Search completed', c
 /** Ordered occurrences describe observed progress, not reconstructed execution history. */
 export function SearchProgress({ state, message }: Props) {
   const task = state.task
-  const headline = task ? TERMINAL_COPY[task.state] ?? (task.state === 'waiting_for_user' ? 'Waiting for you' : 'Search in progress') : 'Ready when you are'
+  const headline = task ? TERMINAL_COPY[task.state] ?? (task.state === 'waiting_for_user' ? 'Waiting for you' : 'Search in progress') : state.error ? 'Search start needs attention' : 'Ready when you are'
   return (
     <section aria-labelledby="apartment-progress-heading" className="flex flex-col gap-6">
       <div className="flex flex-col gap-2">
         <p className="text-xs font-medium tracking-widest text-muted-foreground uppercase">Search progress</p>
         <h2 id="apartment-progress-heading" className="text-2xl font-medium tracking-tight">{headline}</h2>
         <p role="status" aria-live="polite" aria-atomic="true" className="text-sm text-muted-foreground">
-          {task ? `${headline}. ${task.stage ?? 'Waiting for the first reported stage.'}` : 'Start a search to follow its current stage here.'}
+          {task ? `${headline}. ${task.stage ?? 'Waiting for the first reported stage.'}` : state.error ? 'Search start is unconfirmed. Check the message under your search brief.' : 'Start a search to follow its current stage here.'}
         </p>
       </div>
       {state.updatesUnavailable && <p role="status" className="text-sm text-muted-foreground">Updates temporarily unavailable</p>}

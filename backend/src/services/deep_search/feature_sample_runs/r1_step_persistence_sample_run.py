@@ -73,6 +73,7 @@ _RAW_INPUT = (
 
 _EXTRACTED = ExtractedRequirements.model_validate(
     {
+        "apartment_requirements": [],
         "explicit_categories": [
             {"category_id": 0, "name": "supermarket", "characteristics": ["open before six"]},
             {

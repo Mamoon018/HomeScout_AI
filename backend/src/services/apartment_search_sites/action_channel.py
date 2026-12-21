@@ -241,7 +241,8 @@ class ActionChannel:
                 except (ValidationError, ValueError, TypeError, RecursionError):
                     await self.send_current(connection.task_id, self._reject(ActionProtocolError("INVALID_CONTROL")))
                 except ActionProtocolError as exc:
-                    self.log("action_rejected", connection, level=logging.WARNING, reason=exc.reason)
+                    self.log("action_rejected", connection, level=logging.WARNING, reason=exc.reason,
+                             ss_id=str(exc.ss_id) if exc.ss_id else None, diagnostics=exc.diagnostics)
                     await self.send_current(connection.task_id, self._reject(exc))
         finally:
             for task in handlers:

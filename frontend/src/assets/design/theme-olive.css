@@ -125,6 +125,33 @@ html.theme-olive ::selection {
 html.theme-olive {
   accent-color: var(--fs-accent);
   caret-color: var(--fs-accent);
+  scrollbar-gutter: stable;
+}
+
+/* Match scrollable controls to Frosted Sage, including native Windows scrollbars. */
+html.theme-olive .secondary-card-scroll {
+  color-scheme: light;
+  scrollbar-color: #9eab86 var(--fs-tile);
+  scrollbar-width: thin;
+}
+
+html.theme-olive .secondary-card-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+html.theme-olive .secondary-card-scroll::-webkit-scrollbar-track {
+  background: var(--fs-tile);
+  border-radius: 9999px;
+}
+
+html.theme-olive .secondary-card-scroll::-webkit-scrollbar-thumb {
+  background: #9eab86;
+  border-radius: 9999px;
+}
+
+html.theme-olive .secondary-card-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--fs-wire);
 }
 
 /* Disabled controls drop to 45% */

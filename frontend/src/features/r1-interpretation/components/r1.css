@@ -253,3 +253,34 @@
   text-align: center;
   line-height: 15px;
 }
+
+/* Design A pairs the summaries and keeps long content inside their shared height. */
+.r1-summary-row, .r1-clarification-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+.r1-summary-row > section {
+  height: 324px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.r1-summary-row > section > header { flex-shrink: 0; }
+.r1-summary-row > section > :last-child {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--fs-option-border) transparent;
+}
+.r1-clarification-row { margin-top: 16px; }
+.r1-clarification-row[hidden] { display: none; }
+.r1-clarification-row > section { max-height: 520px; overflow-y: auto; }
+.r1-clarification-row > div { height: 100%; }
+.r1-clarification-row section[aria-label='A question for you'] { margin-top: 0; height: 100%; }
+.r1-clarification-row section[aria-label='A question for you'] > div { min-height: 100%; }
+@media (max-width: 700px) {
+  .r1-summary-row, .r1-clarification-row { grid-template-columns: minmax(0, 1fr); }
+}

@@ -45,9 +45,11 @@ class TaskResultError(ApartmentTaskError):
 class ActionProtocolError(Exception):
     """Safe WebSocket reject reason; raw payloads are never exposed."""
 
-    def __init__(self, reason: str, *, task_id=None, ss_id=None):
+    def __init__(self, reason: str, *, task_id=None, ss_id=None, diagnostics: dict | None = None):
         super().__init__(reason)
         self.reason, self.task_id, self.ss_id = reason, task_id, ss_id
+        # Server-only metadata; the public WebSocket rejection remains unchanged.
+        self.diagnostics = diagnostics or {}
 
 
 class ActionStoreError(Exception):

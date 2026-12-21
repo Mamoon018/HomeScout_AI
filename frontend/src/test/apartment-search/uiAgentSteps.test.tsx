@@ -20,6 +20,39 @@ const action = (ss_id: string, ids: string[]): ActionDelivery => ({ protocol_ver
     assessment: ids.length === 2 ? { previous_ss_id: ids[0], status: 'progress', reason: `Observed the effect of ${ids[0]}` } : null } })
 beforeEach(() => cache.clear())
 
+it.each(['stalled', 'cancelled', 'failed', 'completed'] as const)('ends pending decisions when backend polling reports %s', async state => {
+  const { result } = renderHook(() => useUIAgentSteps(task_id))
+  await act(async () => result.current.recordCapture(capture(first)))
+  const view = render(<UIAgentSteps trace={result.current} progress="Applying filters" error={null} />)
+  expect(screen.getByText('Waiting for the agent decision')).toBeInTheDocument()
+  view.rerender(<UIAgentSteps trace={result.current} progress="Applying filters" error={null} taskState={state} />)
+  expect(screen.getByText('Task ended — no agent decision received.')).toBeInTheDocument()
+  expect(screen.getByText('Not verified')).toBeInTheDocument()
+  expect(screen.queryByText(/Waiting for|Preparing this screenshot|Applying filters/)).not.toBeInTheDocument()
+  await waitFor(() => expect(screen.getByRole('img')).toBeInTheDocument())
+})
+
+it('ends an empty capture view without inventing an agent step', () => {
+  const { result } = renderHook(() => useUIAgentSteps(task_id))
+  render(<UIAgentSteps trace={result.current} progress={null} error={null} taskState="cancelled" />)
+  expect(screen.getByText('Task ended before the first website capture was received.')).toBeInTheDocument()
+  expect(screen.queryByText(/Waiting for/)).toBeNull()
+  expect(screen.queryByRole('navigation', { name: 'UI agent step navigation' })).toBeNull()
+})
+
+it('marks missing verification as unverified when only extension termination arrives', async () => {
+  const { result } = renderHook(() => useUIAgentSteps(task_id))
+  await act(async () => {
+    result.current.recordCapture(capture(first))
+    result.current.recordAction({ protocol_version: 1, kind: 'ui_action', key, task_id, ss_id: first, status: 'failed', terminal: true, reason: 'Backend task stalled' })
+  })
+  render(<UIAgentSteps trace={result.current} progress="Applying filters" error={null} />)
+  expect(screen.getByText('Task ended — no agent decision received.')).toBeInTheDocument()
+  expect(screen.getByText('Not verified')).toBeInTheDocument()
+  expect(screen.queryByText('Action unavailable')).toBeNull()
+  expect(screen.queryByText(/Waiting for|Preparing this screenshot/)).toBeNull()
+})
+
 it('shows the selected action with its own before/after pair and following assessment', async () => {
   const { result } = renderHook(() => useUIAgentSteps(task_id))
   await act(async () => { result.current.recordCapture(capture(first)); result.current.recordAction(action(first, [first])) })

@@ -1,0 +1,28 @@
+{
+  "status": "OK",
+  "results": [
+    {
+      "formatted_address": "26 Example Street, Frankfurt am Main, Germany (SYNTHETIC)",
+      "place_id": "offline-synthetic-place-id",
+      "types": ["street_address"],
+      "address_components": [
+        {"long_name": "Germany", "short_name": "DE", "types": ["country", "political"]}
+      ],
+      "geometry": {
+        "location": {"lat": 50.1109, "lng": 8.6821},
+        "location_type": "ROOFTOP"
+      }
+    },
+    {
+      "formatted_address": "Frankfurt am Main, Germany (SYNTHETIC APPROXIMATE MATCH)",
+      "place_id": "offline-synthetic-approximate-id",
+      "types": ["locality", "political"],
+      "partial_match": true,
+      "address_components": [],
+      "geometry": {
+        "location": {"lat": 50.11, "lng": 8.68},
+        "location_type": "APPROXIMATE"
+      }
+    }
+  ]
+}

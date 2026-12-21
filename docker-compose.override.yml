@@ -2,6 +2,13 @@
 # automatically on `docker compose up`. Production should start with only the main file:
 #   docker compose -f docker-compose.yml up -d
 services:
+  frontend:
+    build:
+      args:
+        # Match browser-extension/manifest.json's public development identity.
+        # Compose reads the root .env, not frontend/.env. Keep normal local
+        # rebuilds connected while allowing an explicit deployment ID override.
+        VITE_APARTMENT_EXTENSION_ID: ${VITE_APARTMENT_EXTENSION_ID:-knnihcjinceagnfebfklokndgkceajfl}
   backend:
     # Swagger at http://localhost:8000/docs (reachable from this machine only)
     ports:

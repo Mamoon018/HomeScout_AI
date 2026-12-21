@@ -52,6 +52,12 @@ export function ExtractionBoard({
   const [linkedId, setLinkedId] = useState<number | null>(null)
   const streaming = phase === 'extracting'
   const asking = phase === 'asking'
+  const flags = [...data.ambiguity_flags, ...questions
+    .filter((question) => !data.ambiguity_flags.some((flag) => flag.category_id === question.category_id))
+    .map((question): AmbiguityFlag => ({
+      phrase: question.category, target: 'category', category_id: question.category_id,
+      category: null, characteristic: null,
+    }))]
   const answerFor = (id: number | null) => answers.find((a) => a.category_id === id)
 
   const personaDelay = 0
@@ -60,65 +66,13 @@ export function ExtractionBoard({
   const rowDelay = (base: number, i: number) => base + 260 + i * R1_TIMING.rowStagger
 
   return (
-    <div className="grid items-start gap-4 lg:grid-cols-2">
-      <div className="flex min-w-0 flex-col gap-4">
+    <div className="r1-extraction-board">
+      <div className="r1-summary-row">
       <PersonaPanel
         facts={data.persona_facts}
         delay={personaDelay}
         rowDelay={(i) => rowDelay(personaDelay, i)}
       />
-
-      {/* Not sure yet, and the question it leads to */}
-      <div className="flex flex-col">
-        <Panel
-          icon={CircleHelpIcon}
-          color={COLOR.unsure}
-          title="Not sure yet"
-          hint="Things I couldn't pin down"
-          count={data.ambiguity_flags.length}
-          delay={unsureDelay}
-          live={asking}
-        >
-          {data.ambiguity_flags.length === 0 ? (
-            <p
-              className="r1-pull m-0 flex items-center gap-2 text-sm leading-6 text-foreground"
-              style={{ '--d': `${rowDelay(unsureDelay, 0)}ms` } as CSSProperties}
-            >
-              <span
-                aria-hidden="true"
-                className="grid size-5 shrink-0 place-items-center rounded-full border-[1.5px] border-Status-Success text-Status-Success"
-              >
-                <CheckIcon className="size-3" strokeWidth={3} />
-              </span>
-              Everything you wrote was clear.
-            </p>
-          ) : (
-            <ul className="m-0 flex list-none flex-col gap-3 p-0">
-              {data.ambiguity_flags.map((flag, i) => (
-                <FlagRow
-                  key={`${i}-${flag.category_id}-${flag.phrase}`}
-                  flag={flag}
-                  meaning={answerFor(flag.category_id)?.description}
-                  asking={asking}
-                  delay={rowDelay(unsureDelay, i)}
-                  onLink={setLinkedId}
-                />
-              ))}
-            </ul>
-          )}
-        </Panel>
-
-        {questions.length > 0 && (phase === 'asking' || phase === 'planning' || phase === 'done') ? (
-          <QuestionSection
-            key={asked}
-            open={asking}
-            questions={questions}
-            onSubmit={onSubmitAnswers}
-          />
-        ) : null}
-      </div>
-
-      </div>
 
       {/* What you asked for */}
       <Panel
@@ -150,6 +104,57 @@ export function ExtractionBoard({
           stagger={R1_TIMING.rowStagger * 0.67}
         />
       </Panel>
+
+      </div>
+      {/* Not sure yet, and the question it leads to */}
+      <div className="r1-clarification-row" hidden={!asking}>
+        <Panel
+          icon={CircleHelpIcon}
+          color={COLOR.unsure}
+          title="Not sure yet"
+          hint="Things I couldn't pin down"
+          count={flags.length}
+          delay={unsureDelay}
+          live={asking}
+        >
+          {flags.length === 0 ? (
+            <p
+              className="r1-pull m-0 flex items-center gap-2 text-sm leading-6 text-foreground"
+              style={{ '--d': `${rowDelay(unsureDelay, 0)}ms` } as CSSProperties}
+            >
+              <span
+                aria-hidden="true"
+                className="grid size-5 shrink-0 place-items-center rounded-full border-[1.5px] border-Status-Success text-Status-Success"
+              >
+                <CheckIcon className="size-3" strokeWidth={3} />
+              </span>
+              Everything you wrote was clear.
+            </p>
+          ) : (
+            <ul className="m-0 flex list-none flex-col gap-3 p-0">
+              {flags.map((flag, i) => (
+                <FlagRow
+                  key={`${i}-${flag.category_id}-${flag.phrase}`}
+                  flag={flag}
+                  meaning={answerFor(flag.category_id)?.description}
+                  asking={asking}
+                  delay={rowDelay(unsureDelay, i)}
+                  onLink={setLinkedId}
+                />
+              ))}
+            </ul>
+          )}
+        </Panel>
+
+        {questions.length > 0 ? (
+          <QuestionSection
+            key={asked}
+            open={asking}
+            questions={questions}
+            onSubmit={onSubmitAnswers}
+          />
+        ) : null}
+      </div>
 
       <span className="sr-only" aria-live="polite">
         {streaming ? 'Reading your brief' : ''}
@@ -252,7 +257,7 @@ function FlagRow({ flag, meaning, asking, delay, onLink }: FlagRowProps) {
             Cleared up: <span className="font-medium text-foreground">{meaning}</span>
           </>
         ) : asking ? (
-          `${why} Pick the closest one below.`
+          `${why} Choose the closest option in the question card.`
         ) : (
           why
         )}

@@ -14,6 +14,7 @@ import { inputSchema, isTerminal, type ExtensionInitiationAdapter, type TaskInpu
 import { useUnauthenticatedRedirect } from '@/features/auth/hooks/useUnauthenticatedRedirect'
 import { useDocumentClasses } from '@/lib/useDocumentClasses'
 import { TARGET_SITE_OPTIONS, TARGET_SITES, type TargetSite } from '@/features/apartment-search/types/targetSite'
+import { loadSearchInput } from '@/features/apartment-search/utils/handoffStorage'
 
 export type ApartmentSearchPageProps = { adapter?: ExtensionInitiationAdapter; input?: TaskInputSnapshot; sampleInput?: boolean }
 const THEME = ['theme-olive']
@@ -29,9 +30,10 @@ export function ApartmentSearchPage({ adapter, input, sampleInput }: ApartmentSe
   const onUnauthenticated = useUnauthenticatedRedirect()
   const controller = useApartmentSearch({ adapter, onUnauthenticated })
   const { state } = controller
-  const [requirements, setRequirements] = useState(input?.requirements ?? '')
+  const [preparedInput] = useState(() => loadSearchInput() ?? input)
+  const [requirements, setRequirements] = useState(preparedInput?.requirements ?? '')
   const [selectedSite, setSelectedSite] = useState<TargetSite>(
-    TARGET_SITES.find(site => site === input?.target_sites[0]) ?? TARGET_SITES[0],
+    TARGET_SITES.find(site => site === preparedInput?.target_sites[0]) ?? TARGET_SITES[0],
   )
   const locked = state.operation === 'starting' || state.uncertainty === 'initiation' || (!!state.task && !isTerminal(state.task.state))
   const draft: TaskInputSnapshot = { version: 1, requirements, target_sites: [selectedSite] }
@@ -68,7 +70,7 @@ export function ApartmentSearchPage({ adapter, input, sampleInput }: ApartmentSe
           </Card>
           <Card className="shadow-Shadow-Subtle backdrop-blur-xl"><CardContent><SearchProgress state={state} message={message} /></CardContent></Card>
         </div>
-        {state.task && adapter?.subscribeCapture && <UIAgentSteps trace={controller.uiAgentTrace}
+        {state.task && adapter?.subscribeCapture && <UIAgentSteps trace={controller.uiAgentTrace} taskState={state.task.state}
           progress={controller.uiAction?.reason ?? state.task.stage} error={controller.captureError}
           taskEnded={isTerminal(state.task.state) || !!controller.uiAction?.terminal} />}
       </main>

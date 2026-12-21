@@ -1,4 +1,9 @@
 import type { UIAgentStep, UIAgentTrace, StepEvent } from '../types/uiAgentStep'
+import type { UIAction } from '../types/actionProtocol'
+
+export function isBrowserAction(action?: UIAction) {
+  return !!action && ['type', 'click', 'select', 'press', 'scroll', 'navigate', 'back'].includes(action.action)
+}
 
 /** Use explicit capture references, never arrival order, to attribute an action's result. */
 export function getUIAgentStepResult(steps: UIAgentStep[], step?: UIAgentStep) {

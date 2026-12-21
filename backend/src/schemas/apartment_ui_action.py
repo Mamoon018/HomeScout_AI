@@ -190,35 +190,83 @@ def strict_json(value: str | bytes):
     return json.loads(value, parse_constant=invalid_constant)
 
 
+def _validation_issues(exc: ValidationError) -> dict:
+    """Keep schema paths and error codes, never Pydantic input, messages or context.
+
+    Unknown extra keys may themselves contain page text or credentials. Only
+    protocol field names (including known legacy fields) are safe to log.
+    """
+    fields = {"filter_revision", "queue_version"}
+    for model in (ActionHeader, WorkflowContext, UIActionMessage, ProgressAssessment, QueueReceipt):
+        fields.update(model.model_fields)
+    issues = exc.errors(include_url=False, include_context=False, include_input=False)
+    return {
+        "validation_error_count": exc.error_count(),
+        "validation_errors": [
+            {"field": ".".join(str(part) if isinstance(part, int) or part in fields else "<unknown_field>"
+                               for part in issue["loc"][:12]) or "<root>",
+             "type": issue["type"]}
+            for issue in issues[:20]
+        ],
+    }
+
+
 def decode_action_frame(frame: bytes, *, header_limit=HEADER_LIMIT, image_limit=IMAGE_LIMIT,
                         map_limit=MAP_LIMIT) -> ActionRequest:
     task_id = ss_id = None
+    diagnostics = {"validation_stage": "frame_size", "validation_reason": "frame_size_out_of_bounds",
+                   "frame_bytes": len(frame), "header_limit_bytes": header_limit,
+                   "image_limit_bytes": image_limit, "map_limit_bytes": map_limit}
     try:
         if len(frame) < 4 or len(frame) > 4 + header_limit + image_limit + map_limit:
             raise ValueError("frame size")
+        diagnostics.update(validation_stage="header_size", validation_reason="header_size_out_of_bounds")
         size = struct.unpack_from("!I", frame)[0]
+        diagnostics["header_bytes"] = size
         if not 0 < size <= header_limit or 4 + size > len(frame):
             raise ValueError("header size")
+        diagnostics.update(validation_stage="header_json", validation_reason="invalid_header_json")
         raw = strict_json(frame[4:4 + size])
+        diagnostics.update(validation_stage="header_schema", validation_reason="invalid_header_fields")
         header = ActionHeader.model_validate(raw)
         task_id, ss_id = header.task_id, header.ss_id
+        diagnostics.update(validation_stage="component_limits", validation_reason="component_size_out_of_bounds",
+                           image_bytes=header.image_size, map_bytes=header.element_map_size)
         if header.image_size > image_limit or header.element_map_size > map_limit:
             raise ValueError("component size")
         image_start, map_start = 4 + size, 4 + size + header.image_size
+        diagnostics.update(validation_stage="frame_lengths", validation_reason="declared_lengths_do_not_match_frame",
+                           expected_frame_bytes=map_start + header.element_map_size)
         if map_start + header.element_map_size != len(frame):
             raise ValueError("length mismatch")
         screenshot = frame[image_start:map_start]
+        diagnostics.update(validation_stage="screenshot_signature", validation_reason="invalid_png_signature")
         if not screenshot.startswith(PNG_SIGNATURE):
             raise ValueError("PNG signature")
+        diagnostics.update(validation_stage="element_map_json", validation_reason="invalid_element_map_json")
         elements = strict_json(frame[map_start:])
-        if not isinstance(elements, dict) or elements.get("task_id") != str(task_id) or elements.get("ss_id") != str(ss_id):
+        diagnostics.update(validation_stage="element_map_schema", validation_reason="element_map_must_be_object")
+        if not isinstance(elements, dict):
+            raise ValueError("map shape")
+        diagnostics.update(validation_stage="element_map_identity", validation_reason="element_map_identity_mismatch",
+                           map_task_id_matches=elements.get("task_id") == str(task_id),
+                           map_ss_id_matches=elements.get("ss_id") == str(ss_id))
+        if not diagnostics["map_task_id_matches"] or not diagnostics["map_ss_id_matches"]:
             raise ValueError("map identity")
         if "workflow" in elements:
+            diagnostics.update(validation_stage="workflow_schema", validation_reason="invalid_workflow_fields")
             workflow = WorkflowContext.model_validate(elements["workflow"])
+            diagnostics.update(validation_stage="workflow_identity", validation_reason="previous_action_task_mismatch")
             if workflow.last_action and workflow.last_action.task_id != task_id:
                 raise ValueError("Previous action belongs to a different task")
+        diagnostics.update(validation_stage="request_construction", validation_reason="invalid_decoded_request")
         canonical = json.dumps(header.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
         digest = hashlib.sha256(struct.pack("!I", len(canonical)) + canonical + frame[image_start:]).hexdigest()
         return ActionRequest(header=header, screenshot=screenshot, element_map=elements, fingerprint=digest)
     except (ValueError, TypeError, UnicodeError, RecursionError, ValidationError) as exc:
-        raise ActionProtocolError("INVALID_ACTION", task_id=task_id, ss_id=ss_id) from exc
+        diagnostics["error_class"] = type(exc).__name__
+        if isinstance(exc, ValidationError):
+            diagnostics.update(_validation_issues(exc))
+        elif isinstance(exc, json.JSONDecodeError):
+            diagnostics.update(json_line=exc.lineno, json_column=exc.colno, json_offset=exc.pos)
+        raise ActionProtocolError("INVALID_ACTION", task_id=task_id, ss_id=ss_id, diagnostics=diagnostics) from exc

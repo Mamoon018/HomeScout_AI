@@ -29,6 +29,10 @@ try {
   async function scenario(name, mutate, prepare, expectedShots = mutate ? 2 : 1) {
     const context = await browser.newContext({ viewport: { width: 1100, height: 800 } })
     const page = await context.newPage()
+    const activities = [], indexDifferences = []
+    page.on('console', message => {
+      try { const event = JSON.parse(message.text()); if (event.event === 'apartment.extension.capture_activity') activities.push(event); if (event.event === 'apartment.extension.capture_index_difference') indexDifferences.push(event) } catch { /* Local fixture diagnostics only. */ }
+    })
     await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: html }))
     await page.goto('https://localhost/capture-stability')
     if (prepare) await prepare(page)
@@ -39,6 +43,7 @@ try {
     const api = { debugger: { sendCommand: async (_target, method, params) => {
       if (method === 'Page.captureScreenshot') {
         shots++
+        if (name === 'slow-capture') await new Promise(resolve => setTimeout(resolve, 180))
         if (mutate) await mutate(page, shots)
         aligned = await page.evaluate(() => {
           const target = document.querySelector('#rent').getBoundingClientRect()
@@ -63,18 +68,29 @@ try {
       return response
     } } }
     let accepted, error
-    const diagnostics = [], originalWarn = console.warn
+    const diagnostics = [], originalWarn = console.warn, originalInfo = console.info
+    console.info = message => {
+      try { const event = JSON.parse(message); if (event.event === 'apartment.extension.capture_activity') { activities.push(event); return } } catch { /* Preserve unrelated logs. */ }
+      originalInfo(message)
+    }
     console.warn = message => {
       try {
         const event = JSON.parse(message)
+        if (event.event === 'apartment.extension.capture_activity') { activities.push(event); return }
         if (event.event === 'apartment.extension.capture_layout_rejected') { diagnostics.push(event); return }
       } catch { /* Preserve unrelated test warnings. */ }
       originalWarn(message)
     }
-    try { accepted = await annotatedScreenshot(api, 42) } catch (failure) { error = failure }
-    finally { console.warn = originalWarn }
+    try { accepted = await annotatedScreenshot(api, 42, { task_id: 'local-capture-task', ss_id: name }) } catch (failure) { error = failure }
+    finally { console.warn = originalWarn; console.info = originalInfo }
+    assert.ok(activities.some(event => event.source === 'page' && event.activity === 'index_elements' && event.status === 'started'))
+    assert.ok(activities.some(event => event.source === 'page' && event.activity === 'wait_for_layout_stability' && event.status === 'started'))
+    assert.ok(activities.some(event => event.source === 'worker' && event.activity === 'cleanup' && event.status === 'completed'))
+    assert.ok(activities.every(event => event.task_id === 'local-capture-task' && event.ss_id === name && typeof event.duration_ms === 'number'))
+    if (name === 'slow-capture') assert.ok(activities.some(event => event.activity === 'capture_screenshot' && event.status === 'completed' && event.duration_ms >= 180))
+    await writeFile(resolve(output, `${name}.activities.json`), JSON.stringify(activities, null, 2))
     assert.equal(await page.locator('#playwright-highlight-container').count(), 0, 'All attempt overlays must be cleaned')
-    if (name === 'continuous-movement' || name === 'overlay-misaligned') {
+    if (name === 'continuous-movement' || name === 'overlay-misaligned' || name === 'index-never-converges') {
       assert.match(error?.message ?? '', /CAPTURE_LAYOUT_UNSTABLE/)
       assert.equal(tags, CAPTURE_ATTEMPTS)
       assert.equal(shots, 0, 'An unsettled layout must never be photographed')
@@ -92,6 +108,11 @@ try {
       await writeFile(resolve(output, `${name}.png`), Buffer.from(accepted.screenshot.split(',')[1], 'base64'))
     }
     if (expectedShots === 1 && accepted) assert.equal(diagnostics.length, 0, 'Harmless changes must not consume retries')
+    if (name === 'control-arrives-during-settling') {
+      assert.equal(tags, 1, 'A converging inventory should settle within the capture attempt')
+      assert(indexDifferences.some(event => event.added_count > 0), 'Must record the actual index difference')
+      assert.match(accepted.elements.content, /id=late-control/)
+    }
     for (const diagnostic of diagnostics) assert.notEqual(diagnostic.reason, 'UNKNOWN', 'Rejected attempts must explain the failure')
     if (name === 'control-replaced-during-capture') assert.equal(diagnostics[0].reason, 'TARGET_REPLACED')
     if (name === 'control-label-changes') assert.equal(diagnostics[0].detail, 'label')
@@ -100,12 +121,37 @@ try {
       assert.equal(diagnostics[0].reason, 'SETTLE_TIMEOUT')
       assert.equal(diagnostics[0].detail, 'TARGET_MOVED')
     }
-    results.push({ name, tags, shots, accepted: !!accepted, aligned: accepted ? aligned : undefined,
+    results.push({ name, tags, shots, accepted: !!accepted, aligned: accepted ? aligned : undefined, indexDifferences,
       diagnostics: diagnostics.map(({ reason, element_id, detail, stage, attempt }) => ({ reason, element_id, detail, stage, attempt })) })
     await context.close()
   }
 
   await scenario('stable')
+  await scenario('control-arrives-during-settling', null, async page => page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      if (!document.getElementById('playwright-highlight-container')) return
+      observer.disconnect()
+      setTimeout(() => {
+        const button = document.createElement('button')
+        button.id = 'late-control'; button.textContent = 'Late filter'
+        document.body.append(button)
+      }, 50)
+    })
+    observer.observe(document.documentElement, { childList: true, subtree: true })
+  }))
+  await scenario('index-never-converges', null, async page => page.evaluate(() => {
+    let lastContainer
+    new MutationObserver(() => {
+      const container = document.getElementById('playwright-highlight-container')
+      if (!container || container === lastContainer) return
+      lastContainer = container
+      setTimeout(() => {
+        const button = document.createElement('button')
+        button.textContent = 'Another filter'; document.body.append(button)
+      }, 50)
+    }).observe(document.documentElement, { childList: true, subtree: true })
+  }))
+  await scenario('slow-capture')
   await scenario('helper-upgrade')
   await scenario('unrelated-dom-updates', async page => page.evaluate(() => {
     const ad = document.getElementById('ad')

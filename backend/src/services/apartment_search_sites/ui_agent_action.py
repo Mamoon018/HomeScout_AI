@@ -7,6 +7,8 @@ import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.clients.llm_provider import LLMImage, StructuredLLMCaller
 from src.core.logging import APARTMENT_SEARCH_LOGGER_NAME
@@ -16,6 +18,14 @@ from src.services.apartment_search_sites.feature_prompts.ui_agent_actions import
 from src.services.apartment_search_sites.screenshot_context import label_screenshot
 
 logger = logging.getLogger(APARTMENT_SEARCH_LOGGER_NAME)
+
+
+class FilterObservation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    requirement: str = Field(min_length=1, max_length=200)
+    status: Literal["pending", "verified", "not_found", "blocked"]
+    evidence: str = Field(min_length=1, max_length=500)
+
 
 
 async def dummy_response(record: ActionRecord, request: ActionRequest | None = None) -> UIActionMessage:
@@ -35,6 +45,10 @@ def action_output_schema(phase: str = "filtering") -> dict:
         "anyOf": [{"type": "string", "format": "uuid"}, {"type": "null"}],
         "description": "Current screenshot ss_id for all element targets; null when there are no element targets. Previous captures are comparison-only.",
     }
+    schema["$defs"]["FilterObservation"] = FilterObservation.model_json_schema()
+    schema["properties"]["filter_updates"] = {"type": "array", "maxItems": 40,
+        "items": {"$ref": "#/$defs/FilterObservation"},
+        "description": "Updates from CURRENT visible evidence for requested filters; empty when none. Verified means committed, not merely typed or clicked."}
     def close(value):
         if isinstance(value, dict):
             value.pop("default", None)
@@ -55,6 +69,7 @@ def action_output_schema(phase: str = "filtering") -> dict:
 class _Context:
     request: ActionRequest
     actions: list[dict]
+    filters: dict[str, dict]
 
 
 class UIAgentAction:
@@ -93,6 +108,8 @@ class UIAgentAction:
                 {"role": "CURRENT", "ss_id": str(record.ss_id), "targeting_allowed": True},
             ],
             "ACTION_HISTORY": previous.actions if previous else [],
+            "FILTER_LEDGER": list(previous.filters.values()) if previous else [],
+            "FILTER_LEDGER_NOTE": "Task-local observations, never element references. Preserve verified/not_found requirements across turns. Current visible regression overrides older evidence. After restart this can be empty; inspect current state without blindly reapplying filters.",
             "WORKFLOW_STATE": workflow.model_dump(mode="json") if workflow else {"phase": "filtering"},
             "QUEUE_STATE": workflow.model_dump(mode="json") if workflow else None,
             "DISCOVERY_STATE": {"visited_urls": workflow.visited_urls} if workflow else None,
@@ -111,6 +128,15 @@ class UIAgentAction:
         )
         # Syntax is schema-constrained; action-specific rules remain application checks.
         result = self._validate_targets(body, request)
+        observations = [FilterObservation.model_validate(item) for item in body.get("filter_updates", [])]
+        if len(observations) > 40:
+            raise ValueError("Too many filter observations")
+        filters = dict(previous.filters) if previous else {}
+        for observation in observations:
+            filters[observation.requirement.casefold().strip()] = {
+                **observation.model_dump(), "observed_ss_id": str(record.ss_id)}
+        if len(filters) > 40:
+            raise ValueError("Too many tracked filter requirements")
         if result.identity_key != record.key:
             raise ValueError("UI-agent output identity mismatch")
         if workflow:
@@ -119,9 +145,10 @@ class UIAgentAction:
         logger.info(json.dumps({"event": "apartment.ui_agent_decision_validated", "task_id": str(record.task_id),
                                 "ss_id": str(record.ss_id), "provider": provider, "action": result.action,
                                 "element_id": result.element_id, "listing_reference_count": len(result.listing_element_ids or []),
+                                "filter_update_count": len(observations), "tracked_filter_count": len(filters),
                                 "assessment": result.assessment.status if result.assessment else None}))
         actions = [*(previous.actions if previous else []), result.model_dump(mode="json")][-3:]
-        self._contexts[context_key] = _Context(request, actions)
+        self._contexts[context_key] = _Context(request, actions, filters)
         self._contexts.move_to_end(context_key)
         while len(self._contexts) > 16:
             self._contexts.popitem(last=False)
@@ -131,7 +158,7 @@ class UIAgentAction:
     def _validate_targets(body: dict, request: ActionRequest) -> UIActionMessage:
         if "target_ss_id" not in body:
             raise ValueError("UI-agent decision must include target_ss_id")
-        result = UIActionMessage.model_validate({key: value for key, value in body.items() if key != "target_ss_id"})
+        result = UIActionMessage.model_validate({key: value for key, value in body.items() if key not in {"target_ss_id", "filter_updates"}})
         targets = ([result.element_id] if result.element_id is not None else []) + (result.listing_element_ids or [])
         if not targets:
             if body["target_ss_id"] is not None:

@@ -28,6 +28,7 @@ from src.exceptions.deep_search import (
     RunConflictError,
     RunNotFoundError,
     StateVersionMismatchError,
+    ExtractionValidationError,
 )
 from src.exceptions.llm import LLMProviderError
 from src.services.auth.session_cookies import ACCESS_TOKEN_COOKIE_POLICY
@@ -45,6 +46,8 @@ from src.services.deep_search.feature_schemas.schemas import (
     R1RunRecord,
     R1StepRecord,
     RequirementInterpretationState,
+    ExtractedRequirements,
+    extraction_json_schema,
 )
 from src.services.deep_search.r1_run_coordinator import R1RunCoordinator
 from src.services.deep_search.r1_run_store import (
@@ -83,6 +86,7 @@ _OPTIONS = [
 ]
 
 _EXTRACTION_PAUSE = {
+    "apartment_requirements": [],
     "explicit_categories": [
         {"name": "gym with simple machines", "characteristics": ["walking distance"]},
         {"name": "somewhere for the grandkids", "characteristics": ["safe", "close by"]},
@@ -98,6 +102,7 @@ _EXTRACTION_PAUSE = {
     "persona_facts": ["retired couple", "owns an older dog", "does not drive much"],
 }
 _EXTRACTION_NO_PAUSE = {
+    "apartment_requirements": [],
     "explicit_categories": [
         {"name": "gym with simple machines", "characteristics": ["walking distance"]},
     ],
@@ -180,6 +185,7 @@ class FakeStructuredProvider:
 
     def __init__(self, bodies_by_schema: dict[str, list[dict]]) -> None:
         self.calls: list[str] = []
+        self.inputs: list[tuple[str, str]] = []
         self.fail_once: set[str] = set()
         self._by_schema = {
             name: [copy.deepcopy(body) for body in queue] for name, queue in bodies_by_schema.items()
@@ -189,6 +195,7 @@ class FakeStructuredProvider:
         self, *, instruction: str, user_content: str, json_schema: dict, schema_name: str
     ) -> dict:
         self.calls.append(schema_name)
+        self.inputs.append((schema_name, user_content))
         if schema_name in self.fail_once:
             self.fail_once.discard(schema_name)
             raise LLMProviderError("injected failure", failure_class="availability")
@@ -846,7 +853,7 @@ async def test_http_happy_path_and_status_codes(http_coordinator) -> None:
         body = started.json()
         assert body["status"] == "needs_answers" and body["questions"][0]["category_id"] == 1
         assert set(body["user_requirements_structured"]) == {
-            "explicit_categories", "ambiguity_flags", "persona_facts"
+            "explicit_categories", "ambiguity_flags", "persona_facts", "apartment_requirements"
         }
         run_id = body["run_id"]
 
@@ -997,3 +1004,147 @@ def test_r1_output_codec_round_trips_through_json() -> None:
         )
     ]
     assert load_r1_output(json.loads(json.dumps(dump_r1_output(plans)))) == plans
+
+
+# Apartment intent extends extraction; the saved neighborhood plan remains the R2 contract.
+async def test_apartment_intent_survives_pause_answers_restore_and_keeps_mapping_unchanged():
+    bodies = _bodies(pause=True)
+    extracted = copy.deepcopy(_EXTRACTION_PAUSE)
+    extracted["apartment_requirements"] = [
+        {"description": "Large double bed", "source_quote": "large double bed"},
+        {"description": "No carpet", "source_quote": "no carpet"},
+    ]
+    bodies[EXTRACTION_SCHEMA_NAME] = [extracted]
+    provider = FakeStructuredProvider(bodies)
+    store = FakeRunStore()
+    coordinator = R1RunCoordinator(_interpretation(provider), store)
+    brief = _REQUIREMENTS + " I need a large double bed and no carpet."
+    paused = await coordinator.start_run(USER_A, brief)
+    expected = [
+        {"id": 1, "description": "Large double bed", "source_quote": "large double bed"},
+        {"id": 2, "description": "No carpet", "source_quote": "no carpet"},
+    ]
+    assert paused.user_requirements_structured.model_dump()["apartment_requirements"] == expected
+    mapping_input = json.loads(next(text for schema, text in provider.inputs if schema == TAXONOMY_MAPPING_SCHEMA_NAME))
+    assert set(mapping_input) == {"explicit_categories", "ambiguity_flags", "persona_facts"}
+    assert [c["category_id"] for c in mapping_input["explicit_categories"]] == [0, 1]
+    finished = await coordinator.submit_answers(USER_A, paused.run_id, _ANSWER)
+    calls = len(provider.calls)
+    restored = await coordinator.get_run(USER_A, paused.run_id)
+    assert len(provider.calls) == calls
+    assert provider.calls.count(EXTRACTION_SCHEMA_NAME) == 1
+    assert restored.user_requirements_structured == finished.user_requirements_structured == paused.user_requirements_structured
+    assert store.steps[paused.run_id]["extraction"]["output"]["data"]["apartment_requirements"] == expected
+    clean, _, _ = _coordinator()
+    baseline = await clean.start_run(USER_A, _REQUIREMENTS)
+    baseline = await clean.submit_answers(USER_A, baseline.run_id, _ANSWER)
+    assert _plans_json(restored.result) == _plans_json(baseline.result)
+
+
+async def test_legacy_extraction_restores_without_calls_or_checkpoint_rewrites():
+    coordinator, provider, store = _coordinator()
+    paused = await coordinator.start_run(USER_A, _REQUIREMENTS)
+    saved = store.steps[paused.run_id]["extraction"]["output"]
+    del saved["data"]["apartment_requirements"]
+    before = copy.deepcopy(saved)
+    calls = len(provider.calls)
+    restored = await coordinator.get_run(USER_A, paused.run_id)
+    assert restored.user_requirements_structured.apartment_requirements == []
+    assert saved == before
+    assert len(provider.calls) == calls
+    finished = await coordinator.submit_answers(USER_A, paused.run_id, _ANSWER)
+    assert finished.status == "finished"
+    assert saved == before
+
+
+@pytest.mark.parametrize("items", [
+    None,
+    {},
+    [{"description": "", "source_quote": "double bed"}],
+    [{"description": "   ", "source_quote": "double bed"}],
+    [{"description": "Double bed", "source_quote": "invented quote"}],
+    [{"description": "Double bed", "source_quote": "   "}],
+    [{"description": False, "source_quote": "double bed"}],
+    [{"description": "Double bed", "source_quote": "double bed", "id": 99}],
+    [{"description": "Double bed", "source_quote": "double bed", "id": None}],
+    [{"description": "Double bed", "source_quote": "double bed", "needs_clarification": False}],
+])
+async def test_invalid_fresh_apartment_output_is_rejected_without_fallback(items):
+    body = copy.deepcopy(_EXTRACTION_NO_PAUSE)
+    body["apartment_requirements"] = items
+    provider = FakeStructuredProvider({EXTRACTION_SCHEMA_NAME: [body]})
+    r1 = _interpretation(provider)
+    payload = r1.intake_and_assemble_payload(_REQUIREMENTS + " I need a double bed.")
+    with pytest.raises(ExtractionValidationError):
+        await r1.execute_and_validate(payload, r1.build_extraction_instruction(extraction_json_schema()))
+    assert provider.calls == [EXTRACTION_SCHEMA_NAME]
+
+
+async def test_live_response_requires_apartment_bucket_even_though_old_checkpoint_does_not():
+    body = copy.deepcopy(_EXTRACTION_NO_PAUSE)
+    del body["apartment_requirements"]
+    provider = FakeStructuredProvider({EXTRACTION_SCHEMA_NAME: [body]})
+    r1 = _interpretation(provider)
+    with pytest.raises(ExtractionValidationError):
+        await r1.execute_and_validate(r1.intake_and_assemble_payload(_REQUIREMENTS), "fixture instruction")
+    assert load_step_output("extraction", {"schema_version": 1, "data": body}).apartment_requirements == []
+
+
+async def test_apartment_only_extraction_and_normalized_quote_grounding():
+    body = {"explicit_categories": [], "ambiguity_flags": [], "persona_facts": [],
+            "apartment_requirements": [{"description": "Large double bed", "source_quote": "large double bed"}]}
+    provider = FakeStructuredProvider({EXTRACTION_SCHEMA_NAME: [body]})
+    r1 = _interpretation(provider)
+    payload = r1.intake_and_assemble_payload(_REQUIREMENTS + " I need a large\t double bed.")
+    result = await r1.execute_and_validate(payload, "fixture instruction")
+    assert result.apartment_requirements[0].id == 1
+    assert result.explicit_categories == []
+    assert provider.inputs[0][1] == payload.normalized_text
+    assert result.apartment_requirements[0].source_quote in payload.normalized_text
+    assert result.apartment_requirements[0].source_quote not in payload.raw_text
+
+
+def test_provider_schema_and_few_shots_match_expanded_contract():
+    from src.services.deep_search.feature_prompts.extraction_instruction import build_few_shot_examples
+    schema = extraction_json_schema()
+    assert "apartment_requirements" in schema["required"]
+    item = schema["$defs"]["ApartmentRequirement"]
+    assert set(item["required"]) == {"description", "source_quote"}
+    assert "id" not in item["properties"]
+    assert item["additionalProperties"] is False
+    for brief, expected in build_few_shot_examples():
+        parsed = ExtractedRequirements.model_validate_json(expected)
+        assert all(requirement.source_quote in brief for requirement in parsed.apartment_requirements)
+
+
+async def test_apartment_only_run_finishes_with_an_empty_neighborhood_plan():
+    body = {"explicit_categories": [], "ambiguity_flags": [], "persona_facts": [],
+            "apartment_requirements": [{"description": "Furnished apartment", "source_quote": "furnished apartment"}]}
+    provider = FakeStructuredProvider({
+        EXTRACTION_SCHEMA_NAME: [body],
+        TAXONOMY_MAPPING_SCHEMA_NAME: [{"resolved_categories": [], "unmapped_category_ids": []}],
+        INFERRED_CATEGORIES_SCHEMA_NAME: [{"inferred_categories": []}],
+    })
+    coordinator = R1RunCoordinator(_interpretation(provider), FakeRunStore())
+    view = await coordinator.start_run(USER_A, _REQUIREMENTS + " I need a furnished apartment.")
+    assert view.status == "finished"
+    assert view.result == []
+    assert view.user_requirements_structured.apartment_requirements[0].id == 1
+    assert provider.calls == [EXTRACTION_SCHEMA_NAME, TAXONOMY_MAPPING_SCHEMA_NAME, INFERRED_CATEGORIES_SCHEMA_NAME]
+
+
+async def test_apartment_items_survive_a_downstream_failure_and_retry():
+    bodies = _bodies(pause=False)
+    extracted = copy.deepcopy(_EXTRACTION_NO_PAUSE)
+    extracted["apartment_requirements"] = [{"description": "Furnished apartment", "source_quote": "furnished apartment"}]
+    bodies[EXTRACTION_SCHEMA_NAME] = [extracted]
+    provider = FakeStructuredProvider(bodies)
+    provider.fail_once.add(INFERRED_CATEGORIES_SCHEMA_NAME)
+    coordinator = R1RunCoordinator(_interpretation(provider), FakeRunStore())
+    with pytest.raises(R1RunFailedError) as caught:
+        await coordinator.start_run(USER_A, _REQUIREMENTS + " I need a furnished apartment.")
+    failed = await coordinator.get_run(USER_A, caught.value.run_id)
+    retried = await coordinator.retry_run(USER_A, caught.value.run_id)
+    assert retried.status == "finished"
+    assert retried.user_requirements_structured.apartment_requirements == failed.user_requirements_structured.apartment_requirements
+    assert provider.calls.count(EXTRACTION_SCHEMA_NAME) == 1

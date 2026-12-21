@@ -8,7 +8,7 @@ Component 2A and examples in taxonomy terms would pull this call toward doing it
 import json
 
 TASK_STATEMENT = """\
-You separate one customer's raw property-search requirements into four buckets in a single
+You separate one customer's raw property-search requirements into neighborhood, persona and apartment buckets in a single
 pass. You do not answer the customer, summarise the text, or search for anything. You only
 separate what the text already says, so that every later step can tell "something the
 customer asked for" apart from "background about who the customer is"."""
@@ -39,7 +39,13 @@ BUCKETS
 
 (d) persona_facts — facts about who the customer is, their situation, and their lifestyle:
     household, work pattern, transport, routine, budget, timing, and anything else that is
-    background rather than a request."""
+    background rather than a request.
+
+(e) apartment_requirements - physical requirements for the apartment itself: furnishings,
+    beds, lighting, windows, layout, size or built-in facilities. Each item has a concise
+    description and a source_quote copied exactly from the supplied normalized input.
+    Keep one requirement per item. Preserve exclusions and conditions. Never output IDs,
+    needs_clarification, scores or unstated features. Empty list when none were stated."""
 
 NEGATIVE_RULES = """\
 DO NOT
@@ -67,9 +73,12 @@ CROSS-BUCKET BOUNDARIES
   explicit category. "We don't drive", "no interest in nightlife", and "if we get a dog we'd
   want green space" are all persona facts, because none of them puts a category into the
   request.
-- A quality never stands alone. If the customer states a quality without a category, it is a
+- Apartment features belong only in apartment_requirements, not neighborhood categories
+  or persona facts. Nearby amenities remain explicit_categories. Personal circumstances
+  remain persona_facts. Do not flag apartment requirements for clarification.
+- A quality never stands alone, except a stated physical apartment requirement. If the customer states a quality without a category, it is a
   persona fact; if it belongs to a category they named, it is a characteristic of it.
-- Every phrase lands in exactly one of the three buckets, plus an ambiguity flag when it has
+- Every phrase lands in exactly one of the substantive buckets, plus an ambiguity flag when it has
   competing readings.
 - There is no limit on how many items a bucket may hold. Record every statement the text
   supports."""
@@ -77,7 +86,7 @@ CROSS-BUCKET BOUNDARIES
 OUTPUT_RULES = """\
 OUTPUT
 
-Return one JSON object matching the schema below exactly. All three keys are always present.
+Return one JSON object matching the schema below exactly. All four top-level keys are always present.
 
 {schema}"""
 
@@ -106,6 +115,7 @@ _FEW_SHOT_PAIRS: tuple[tuple[str, dict], ...] = (
                 },
             ],
             "ambiguity_flags": [],
+            "apartment_requirements": [],
             "persona_facts": [
                 "relocating in March",
                 "partner is starting a new job in the area",
@@ -124,6 +134,7 @@ _FEW_SHOT_PAIRS: tuple[tuple[str, dict], ...] = (
                 {"name": "park", "characteristics": ["close by"]},
             ],
             "ambiguity_flags": [],
+            "apartment_requirements": [],
             "persona_facts": [],
         },
     ),
@@ -159,6 +170,7 @@ _FEW_SHOT_PAIRS: tuple[tuple[str, dict], ...] = (
                     "characteristic": None,
                 },
             ],
+            "apartment_requirements": [],
             "persona_facts": [],
         },
     ),
@@ -174,11 +186,41 @@ _FEW_SHOT_PAIRS: tuple[tuple[str, dict], ...] = (
                 },
             ],
             "ambiguity_flags": [],
+            "apartment_requirements": [],
             "persona_facts": [
                 "does not drive",
                 "anything that requires a car is out of consideration",
                 "may get a dog, not decided yet",
                 "would care about green space only if they get a dog",
+            ],
+        },
+    ),
+    (
+        "I work from home and need a furnished apartment with a large double bed, "
+        "bright lights and no carpet. A gym nearby would help my routine.",
+        {
+            "explicit_categories": [{"name": "gym", "characteristics": ["nearby"]}],
+            "ambiguity_flags": [],
+            "persona_facts": ["works from home"],
+            "apartment_requirements": [
+                {"description": "Furnished apartment", "source_quote": "furnished apartment"},
+                {"description": "Large double bed", "source_quote": "large double bed"},
+                {"description": "Bright lights", "source_quote": "bright lights"},
+                {"description": "No carpet", "source_quote": "no carpet"},
+            ],
+        },
+    ),
+    (
+        "If the apartment has two floors, it needs a bathroom on each floor. "
+        "I do not want a shared kitchen.",
+        {
+            "explicit_categories": [],
+            "ambiguity_flags": [],
+            "persona_facts": [],
+            "apartment_requirements": [
+                {"description": "Bathroom on each floor if the apartment has two floors",
+                 "source_quote": "If the apartment has two floors, it needs a bathroom on each floor"},
+                {"description": "No shared kitchen", "source_quote": "I do not want a shared kitchen"},
             ],
         },
     ),

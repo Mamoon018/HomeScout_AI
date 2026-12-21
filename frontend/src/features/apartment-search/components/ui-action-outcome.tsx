@@ -22,10 +22,10 @@ export function UIActionOutcome({ delivery, assessment, taskEnded }: Props) {
   if (assessment) {
     title = assessmentLabels[assessment.status]
     reason = assessment.reason
-  } else if (delivery?.status === 'failed') {
+  } else if (delivery?.status === 'failed' && (!taskEnded || action)) {
     title = 'Action unavailable'
     reason = delivery.reason ?? 'The action could not be executed. Its intended result has not been verified.'
-  } else if (delivery?.status === 'uncertain') {
+  } else if (delivery?.status === 'uncertain' && (!taskEnded || action)) {
     title = 'Execution uncertain'
     reason = delivery.reason ?? 'Execution could not be confirmed. A later observation is needed to verify the result.'
   } else if (delivery?.status === 'executed' && action && action.action in workflowLabels) {

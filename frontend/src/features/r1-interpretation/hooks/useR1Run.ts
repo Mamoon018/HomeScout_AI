@@ -16,6 +16,11 @@ import type {
 import type { R1Error, RunView } from '@/features/r1-interpretation/types/run'
 import { ANSWERS_REJECTED_COPY, briefRejectionCopy } from '@/features/r1-interpretation/utils/copy'
 import { clearRunId, loadRunId, saveRunId } from '@/features/r1-interpretation/utils/runStorage'
+import { clearR2Run } from '@/features/r2-proximity/utils/runStorage'
+import { clearR3Run } from '@/features/places-metrics/utils/runStorage'
+import { clearBrief, loadBrief, saveBrief } from '@/features/r1-interpretation/utils/briefStorage'
+import { clearPendingSearch } from '@/features/apartment-search/utils/handoffStorage'
+import type { TargetSite } from '@/features/apartment-search/types/targetSite'
 import { R1_TIMING } from '@/features/r1-interpretation/utils/timing'
 import {
   AnswersRejectedError,
@@ -47,6 +52,7 @@ export type R1RunState = {
   phase: R1Phase
   /** What the renter last sent. Start again re-sends it. */
   brief: string
+  site: TargetSite | null
   answers: ClarificationAnswer[]
   /** The breakdown and result fade out before a re-run starts. */
   resetting: boolean
@@ -70,6 +76,7 @@ const INITIAL_STATE: R1RunState = {
   locked: false,
   phase: 'idle',
   brief: '',
+  site: null,
   answers: [],
   resetting: false,
   runId: null,
@@ -177,6 +184,11 @@ export function useR1Run({ onUnauthenticated }: Options = {}) {
   const rememberRun = useCallback(
     (runId: string) => {
       saveRunId(runId)
+      const current = stateRef.current
+      if (current.brief) {
+        try { saveBrief({ runId, brief: current.brief, site: current.site }) }
+        catch { /* The handoff reports storage failure before navigating. */ }
+      }
       writeUrlRun(runId)
     },
     [writeUrlRun],
@@ -367,6 +379,11 @@ export function useR1Run({ onUnauthenticated }: Options = {}) {
     }
     const seq = begin()
     forgetRun()
+    try {
+      clearPendingSearch()
+      saveBrief({ runId: null, brief, site: null })
+    } catch { /* Interpretation can run; starting search requires working storage. */ }
+    patch({ site: null })
     const first = !current.movedUp
     const intro = first
       ? R1_TIMING.headingFade + R1_TIMING.composerMove
@@ -442,7 +459,21 @@ export function useR1Run({ onUnauthenticated }: Options = {}) {
     await onError(result.error, { seq, runId, from: 'retry' })
   }
 
-  /** Throws the run away and sends the same brief again; with no brief, just clears the screen. */
+  /** Clear this tab's workflow and return Home to its initial composer state. */
+  function startOver() {
+    begin()
+    try { clearBrief(); clearPendingSearch() }
+    catch {
+      patch({ composerError: 'Could not clear saved input. Allow browser storage and click Start Over again.' })
+      return
+    }
+    forgetRun()
+    clearR2Run()
+    clearR3Run()
+    patch({ ...INITIAL_STATE })
+  }
+
+  /** Reuse the last brief after a failed run; without one, clear the screen. */
   function startAgain() {
     const { brief } = stateRef.current
     begin()
@@ -486,7 +517,10 @@ export function useR1Run({ onUnauthenticated }: Options = {}) {
     saveRunId(saved)
     if (!urlRun) setParams(withRunParam(params, saved), { replace: true })
     const seq = begin()
+    const draft = loadBrief(saved)
     patch({
+      brief: draft?.brief ?? '',
+      site: draft?.site ?? null,
       headingState: 'hidden',
       movedUp: true,
       locked: true,
@@ -514,5 +548,12 @@ export function useR1Run({ onUnauthenticated }: Options = {}) {
     }
   }, [clearTimers])
 
-  return { ...state, start, submitAnswers, retry, startAgain, reload, clearComposerError }
+  function selectSite(site: TargetSite) {
+    patch({ site })
+    const current = stateRef.current
+    try { saveBrief({ runId: current.runId, brief: current.brief, site }) }
+    catch { /* The handoff reports storage failure before navigating. */ }
+  }
+
+  return { ...state, selectSite, start, submitAnswers, retry, startAgain, startOver, reload, clearComposerError }
 }

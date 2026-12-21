@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { ApartmentSearchPage } from '@/pages/ApartmentSearchPage'
 import { apartmentInput, apartmentTaskBody as task } from '@/mocks/fixtures/apartmentTaskBodies'
+import { savePendingSearch, clearPendingSearch } from '@/features/apartment-search/utils/handoffStorage'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -26,6 +27,16 @@ it('does not silently enable a mock adapter outside development composition', ()
   render(<MemoryRouter><ApartmentSearchPage /></MemoryRouter>)
   expect(screen.getByRole('button', { name: 'Start Search' })).toBeDisabled()
   expect(screen.getByText(/extension connection is not configured/)).toBeInTheDocument()
+})
+
+it('shows a blocked handoff instead of idle progress when extension configuration is missing', () => {
+  savePendingSearch({ idempotency_key: crypto.randomUUID(), input: { ...apartmentInput, target_sites: ['https://www.wg-gesucht.de/'] } })
+  render(<MemoryRouter><ApartmentSearchPage /></MemoryRouter>)
+  expect(screen.getByRole('heading', { name: 'Search start needs attention' })).toBeInTheDocument()
+  expect(screen.queryByRole('heading', { name: 'Ready when you are' })).toBeNull()
+  expect(screen.getByLabelText('Your requirements')).toHaveValue(apartmentInput.requirements)
+  expect(screen.getByText(/extension connection is not configured/)).toBeInTheDocument()
+  clearPendingSearch()
 })
 
 it('enables search after typing and submits only the selected site', async () => {

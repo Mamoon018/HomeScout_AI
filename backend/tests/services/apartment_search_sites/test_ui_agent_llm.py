@@ -34,7 +34,7 @@ class ImageProvider:
         content = json.loads(arguments["user_content"])
         return {**UIActionMessage(task_id=content["task_id"], ss_id=content["ss_id"],
                                  action="click", element_id=0).model_dump(mode="json"),
-                "target_ss_id": content["ss_id"], **self.override}
+                "target_ss_id": content["ss_id"], "filter_updates": [], **self.override}
 
 
 def pending(request):
@@ -64,7 +64,7 @@ async def test_ui_agent_receives_labeled_image_requirements_and_current_element_
     assert context["SCREENSHOT_ORDER"] == ["CURRENT"]
     assert context["SCREENSHOT_CONTEXT"] == [{"role": "CURRENT", "ss_id": str(request.header.ss_id), "targeting_allowed": True}]
     assert context["ACTION_HISTORY"] == []
-    validate(result.model_dump(mode="json", exclude={"input_ss_ids"}) | {"target_ss_id": str(request.header.ss_id)}, arguments["json_schema"])
+    validate(result.model_dump(mode="json", exclude={"input_ss_ids"}) | {"target_ss_id": str(request.header.ss_id), "filter_updates": []}, arguments["json_schema"])
     assert "target_ss_id" not in result.model_dump()  # Existing action wire format is preserved.
     assert result.element_id == 0
     assert result.input_ss_ids == [request.header.ss_id]
@@ -246,7 +246,7 @@ def test_output_schema_is_closed_and_requires_nullable_fields():
     assert set(schema["required"]) == set(schema["properties"])
     assert all("default" not in field for field in schema["properties"].values())
     ready = UIActionMessage(task_id=TASK, ss_id=SS, action="filters_ready")
-    validate(ready.model_dump(mode="json", exclude={"input_ss_ids"}) | {"target_ss_id": None}, schema)
+    validate(ready.model_dump(mode="json", exclude={"input_ss_ids"}) | {"target_ss_id": None, "filter_updates": []}, schema)
 
 
 def test_authenticated_socket_uses_llm_and_never_rereads_normal_capture():
@@ -327,3 +327,31 @@ async def test_cancelled_task_recovery_is_terminal_without_calling_the_model():
         assert not provider.calls
     finally:
         await channel.shutdown()
+
+
+async def test_filter_ledger_survives_short_action_history_and_is_not_sent_as_browser_command():
+    provider = ImageProvider()
+    agent = UIAgentAction(StructuredLLMCaller([provider]))
+    request = decode_action_frame(binary_frame())
+    provider.override = {"filter_updates": [{"requirement": "Rent ceiling", "status": "verified", "evidence": "Applied rent chip shows 1800 EUR"}]}
+    first_ss = str(request.header.ss_id)
+    result = await agent.responder(pending(request), request)
+    assert "filter_updates" not in result.model_dump()
+    provider.override = {}
+    for _ in range(6):
+        request = next_request(request)
+        await agent.responder(pending(request), request)
+    context = json.loads(provider.calls[-1]["user_content"])
+    assert len(context["ACTION_HISTORY"]) == 3
+    assert context["FILTER_LEDGER"] == [{"requirement": "Rent ceiling", "status": "verified", "evidence": "Applied rent chip shows 1800 EUR", "observed_ss_id": first_ss}]
+    other = pending(next_request(request)).model_copy(update={"user_id": uuid4()})
+    await agent.responder(other, next_request(request).model_copy(update={"header": request.header.model_copy(update={"ss_id": other.ss_id})}))
+    assert json.loads(provider.calls[-1]["user_content"])["FILTER_LEDGER"] == []
+
+
+async def test_invalid_filter_observation_cannot_enter_ledger():
+    provider = ImageProvider()
+    provider.override = {"filter_updates": [{"requirement": "Rent", "status": "verified", "evidence": ""}]}
+    request = decode_action_frame(binary_frame())
+    with pytest.raises(ValidationError):
+        await UIAgentAction(StructuredLLMCaller([provider])).responder(pending(request), request)

@@ -124,6 +124,7 @@ def _payload() -> PayloadRecord:
 
 def _extracted() -> ExtractedRequirements:
     return ExtractedRequirements(
+        apartment_requirements=[],
         explicit_categories=[
             ExtractedCategory(
                 category_id=0,

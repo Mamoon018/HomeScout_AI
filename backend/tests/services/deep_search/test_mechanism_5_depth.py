@@ -109,6 +109,7 @@ def _extracted(
             ),
         ]
     return ExtractedRequirements(
+        apartment_requirements=[],
         explicit_categories=explicit_categories,
         ambiguity_flags=[],
         persona_facts=(

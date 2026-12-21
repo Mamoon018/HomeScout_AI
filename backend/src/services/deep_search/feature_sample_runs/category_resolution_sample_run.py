@@ -57,6 +57,7 @@ _RULE = "=" * 78
 # A Mechanism-1-style extraction seeded by hand: named categories that map cleanly, plus two
 # vague categories that also carry category flags (resolved only in the second pass).
 _SAMPLE_EXTRACTED = ExtractedRequirements(
+    apartment_requirements=[],
     explicit_categories=[
         ExtractedCategory(
             category_id=0,

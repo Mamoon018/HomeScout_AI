@@ -1,4 +1,5 @@
 import { uiActionSchema, type UIAction } from '../../frontend/src/features/apartment-search/types/actionProtocol'
+import { createCaptureActivityLogger } from './captureActivity'
 import { annotationContext } from './annotatedScreenshot'
 import type { ExecutionStore } from './executionStore'
 import { log } from './initiationLedger'
@@ -24,6 +25,8 @@ export function createUIActionExecution(api: typeof chrome, store: ExecutionStor
       }
       const capture = await store.getCapture(action.task_id)
       const input = await store.getInput(action.task_id)
+      const activity = createCaptureActivityLogger({ task_id: action.task_id, ss_id: action.ss_id, tab_id: capture?.tab_id, source: 'worker' }, 'action')
+      const command = (target: chrome.debugger.Debuggee, method: string, params?: object) => activity(method, () => api.debugger.sendCommand(target, method, params))
       let attached = false
       let stage = 'validate_capture'
       try {
@@ -43,10 +46,11 @@ export function createUIActionExecution(api: typeof chrome, store: ExecutionStor
         }
         await store.updateDelivery(action, { execution: 'executing', action })
         stage = 'attach_debugger'
-        await api.debugger.attach({ tabId: capture.tab_id }, '1.3'); attached = true
-        await api.debugger.sendCommand({ tabId: capture.tab_id }, 'Emulation.setFocusEmulationEnabled', { enabled: true })
+        await activity('attach_debugger', () => api.debugger.attach({ tabId: capture.tab_id }, '1.3')); attached = true
+        await command({ tabId: capture.tab_id }, 'Emulation.setFocusEmulationEnabled', { enabled: true })
         stage = 'captured_context'
-        const { evaluate } = await annotationContext(api, capture.tab_id, capture.capture_identity.executionContextId)
+        const context = await activity('captured_context', () => annotationContext(api, capture.tab_id!, capture.capture_identity!.executionContextId, activity))
+        const evaluate = <T>(expression: string) => activity(stage, () => context.evaluate<T>(expression))
         // Validate the isolated document before any action can take effect. A reload
         // destroys its old execution context even when the URL is unchanged.
         stage = 'validate_document'
@@ -80,11 +84,31 @@ export function createUIActionExecution(api: typeof chrome, store: ExecutionStor
         const prepared = await evaluate<{ success: boolean; x?: number; y?: number }>(`(() => { if (!globalThis.__homeScoutScreenshotTagger) throw new Error('STALE_CAPTURE'); return globalThis.__homeScoutScreenshotTagger.applyCapturedAction(${payload}); })()`)
         if (!prepared?.success) throw new Error('ACTION_PREPARATION_FAILED')
         const target = { tabId: capture.tab_id }
-        if (action.action === 'click') {
+        if (action.action === 'type') {
+          stage = 'dispatch_text'
+          // Select all through the browser editor, including number/contenteditable
+          // fields. DOM assignment does not establish a native editing transaction.
+          await command(target, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 })
+          await command(target, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 })
+          if (action.text) await command(target, 'Input.insertText', { text: action.text })
+          else {
+            await command(target, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', windowsVirtualKeyCode: 8 })
+            await command(target, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', windowsVirtualKeyCode: 8 })
+          }
+          // insertText emits input but no keyup. Legacy editors/date pickers
+          // reconcile their internal value on keyup, then restore it on blur.
+          // A real End keystroke completes the edit without submitting the form.
+          await command(target, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'End', code: 'End', windowsVirtualKeyCode: 35 })
+          await command(target, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'End', code: 'End', windowsVirtualKeyCode: 35 })
+          stage = 'verify_input'
+          const retained = await evaluate<{ success: boolean }>(`globalThis.__homeScoutScreenshotTagger.verifyCapturedInput(${JSON.stringify({ captureId: capture.capture_identity.captureId, element_id: action.element_id, text: action.text })})`)
+          if (!retained?.success) throw new Error('INPUT_NOT_RETAINED')
+          log('ui_action_effect_observed', input.key, { task_id: action.task_id, ss_id: action.ss_id, observation: 'input_value_retained', application_effect: 'unverified' })
+        } else if (action.action === 'click') {
           if (!Number.isFinite(prepared.x) || !Number.isFinite(prepared.y)) throw new Error('ELEMENT_UNAVAILABLE')
           stage = 'dispatch_click'
           for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
-            await api.debugger.sendCommand(target, 'Input.dispatchMouseEvent', { type, x: prepared.x, y: prepared.y,
+            await command(target, 'Input.dispatchMouseEvent', { type, x: prepared.x, y: prepared.y,
               ...(type === 'mouseMoved' ? {} : { button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 }) })
           }
         } else if (action.action === 'press') {
@@ -93,24 +117,24 @@ export function createUIActionExecution(api: typeof chrome, store: ExecutionStor
           const key = action.key === 'Space' ? ' ' : action.key!
           const text = key === 'Enter' ? '\r' : Array.from(key).length === 1 ? key : undefined
           for (const type of ['keyDown', 'keyUp']) {
-            await api.debugger.sendCommand(target, 'Input.dispatchKeyEvent', { type, key,
+            await command(target, 'Input.dispatchKeyEvent', { type, key,
               ...(codes[action.key!] !== undefined ? { windowsVirtualKeyCode: codes[action.key!] } : {}),
               ...(type === 'keyDown' && text !== undefined ? { text, unmodifiedText: text } : {}) })
           }
         } else if (action.action === 'navigate') {
           stage = 'navigate'
-          const result = await api.debugger.sendCommand(target, 'Page.navigate', { url: action.url }) as { errorText?: string; isDownload?: boolean }
+          const result = await command(target, 'Page.navigate', { url: action.url }) as { errorText?: string; isDownload?: boolean }
           if (result?.errorText || result?.isDownload) throw new Error('NAVIGATION_FAILED')
         } else if (action.action === 'back') {
           stage = 'navigation_history'
-          const history = await api.debugger.sendCommand(target, 'Page.getNavigationHistory') as { currentIndex: number; entries: { id: number }[] }
+          const history = await command(target, 'Page.getNavigationHistory') as { currentIndex: number; entries: { id: number }[] }
           const previous = history?.entries?.[history.currentIndex - 1]
           if (!previous) throw new Error('NO_HISTORY')
           stage = 'navigate_back'
-          await api.debugger.sendCommand(target, 'Page.navigateToHistoryEntry', { entryId: previous.id })
+          await command(target, 'Page.navigateToHistoryEntry', { entryId: previous.id })
         }
         await store.updateDelivery(action, { execution: 'executed', action })
-        log('ui_action_executed', input.key, { task_id: action.task_id, ss_id: action.ss_id })
+        log('ui_action_executed', input.key, { task_id: action.task_id, ss_id: action.ss_id, application_effect: 'unverified' })
         return 'executed' as const
       } catch (error) {
         // Once browser dispatch may have occurred, do not claim failure proves no effect.
@@ -125,9 +149,9 @@ export function createUIActionExecution(api: typeof chrome, store: ExecutionStor
         return state
       } finally {
         if (attached && capture?.tab_id !== undefined) {
-          try { await api.debugger.sendCommand({ tabId: capture.tab_id }, 'Emulation.setFocusEmulationEnabled', { enabled: false }) }
+          try { await command({ tabId: capture.tab_id }, 'Emulation.setFocusEmulationEnabled', { enabled: false }) }
           catch { log('ui_action_focus_restore_failed', input?.key ?? 'unknown', { task_id: action.task_id }, 'warn') }
-          try { await api.debugger.detach({ tabId: capture.tab_id }) }
+          try { await activity('detach_debugger', () => api.debugger.detach({ tabId: capture.tab_id })) }
           catch { log('ui_action_debugger_detach_failed', input?.key ?? 'unknown', { task_id: action.task_id }, 'warn') }
         }
       }

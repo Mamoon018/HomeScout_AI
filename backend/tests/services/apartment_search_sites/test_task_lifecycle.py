@@ -112,7 +112,7 @@ class MemoryStore:
     async def read_status(self, user_id, task_id):
         async with self.lock:
             row = self.owned(user_id, task_id)
-            seconds = {"collecting": 120, "waiting_for_user": 600, "analyzing": 300}.get(row["state"])
+            seconds = {"collecting": 300, "waiting_for_user": 600, "analyzing": 300}.get(row["state"])
             clock = row["last_seen"] if row["state"] == "collecting" else row["state_entered_at"]
             if seconds is not None and (self.now - clock).total_seconds() > seconds:
                 self.update(row, "stalled")
@@ -203,7 +203,7 @@ async def test_happy_path_duplicate_done_and_terminal_immutability():
         await a.cancel_task(USER, tid)
 
 
-@pytest.mark.parametrize("state,seconds", [("collecting",120), ("waiting_for_user",600), ("analyzing",300)])
+@pytest.mark.parametrize("state,seconds", [("collecting",300), ("waiting_for_user",600), ("analyzing",300)])
 async def test_expiry_boundaries_and_fixed_clocks(state, seconds):
     store = MemoryStore()
     coordinator = ApartmentSearchCoordinator(store, analyze=processor())

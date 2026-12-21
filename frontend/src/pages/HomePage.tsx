@@ -1,5 +1,7 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 
+import { Button } from '@/components/ui/button'
+import { useStartApartmentSearch } from '@/features/apartment-search/hooks/useStartApartmentSearch'
 import { OliveSiteHeader } from '@/components/olive-site-header'
 import { PageStepLink } from '@/components/page-step-link'
 import '@/features/auth/components/olive-hero.css'
@@ -28,8 +30,20 @@ export function HomePage() {
   const onUnauthenticated = useUnauthenticatedRedirect()
   const message = useWelcomeMessage(onUnauthenticated)
   const run = useR1Run({ onUnauthenticated })
+  const apartmentSearch = useStartApartmentSearch(run.brief, run.site)
   const composerRef = useRef<HTMLDivElement>(null)
   const composerStartTop = useRef<number | null>(null)
+  const [composerGeneration, setComposerGeneration] = useState(0)
+
+  function startOver() {
+    run.startOver()
+    composerStartTop.current = null
+    setComposerGeneration((generation) => generation + 1)
+  }
+
+  useLayoutEffect(() => {
+    if (composerGeneration > 0) composerRef.current?.querySelector('textarea')?.focus()
+  }, [composerGeneration])
 
   // Olive Glass theme for the Home page.
   useDocumentClasses(HOME_THEME)
@@ -100,6 +114,7 @@ export function HomePage() {
           {/* P2 — composer */}
           <div ref={composerRef}>
             <NeighborhoodBriefComposer
+              key={composerGeneration}
               locked={run.locked}
               onSubmit={run.start}
               error={run.composerError}
@@ -111,6 +126,9 @@ export function HomePage() {
         </div>
 
         <R1Stage
+          site={run.site}
+          onSiteChange={run.selectSite}
+          runId={run.runId}
           phase={run.phase}
           extraction={run.extraction}
           plan={run.plan}
@@ -129,11 +147,23 @@ export function HomePage() {
 
         {/* Next step: shown only once the plan is final. */}
         {run.phase === 'done' && !run.resetting ? (
-          <div className="flex w-full max-w-[1120px] justify-end">
-            <PageStepLink to="/proximity_info" direction="forward">
-              Let&apos;s get Proximity Analysis
+          <nav aria-label="Next steps" className="flex w-full max-w-[1120px] flex-col-reverse gap-3 sm:flex-row sm:justify-between">
+            <PageStepLink to="/home" direction="back" onClick={startOver}>
+              Start Over
             </PageStepLink>
-          </div>
+            <div className="flex flex-col items-end gap-2">
+              <Button size="lg" disabled={!apartmentSearch.canStart} onClick={apartmentSearch.start}>
+                Start Apartment Search
+              </Button>
+              {!run.brief ? <p className="text-sm text-muted-foreground">Your original brief is unavailable in this tab. Start Over to write a new brief.</p>
+                : !run.site ? <p className="text-sm text-muted-foreground">Select a website above to start your search.</p> : null}
+              {apartmentSearch.error ? <p role="alert" className="text-sm text-destructive">{apartmentSearch.error}</p> : null}
+            </div>
+            {/* Keep the proximity route and connection available for later use. */}
+            <span hidden><PageStepLink to="/proximity_info" direction="forward">
+              Let&apos;s get Proximity Analysis
+            </PageStepLink></span>
+          </nav>
         ) : null}
         <p aria-live="polite" className="sr-only">
           {announcement}

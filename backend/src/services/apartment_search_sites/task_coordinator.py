@@ -15,6 +15,7 @@ from src.schemas.apartment_search_sites import (
     StartTaskRequest, TaskReference, TaskResults, TaskStatus,
 )
 from src.services.apartment_search_sites.task_store import ApartmentTaskStore
+from src.services.apartment_search_sites.listing_geocoding import ListingGeocoder
 from src.services.apartment_search_sites.ui_agent_action import UIAgentAction
 
 logger = logging.getLogger(APARTMENT_SEARCH_LOGGER_NAME)
@@ -31,10 +32,11 @@ class _Execution:
 
 class ApartmentSearchCoordinator:
     def __init__(self, store: ApartmentTaskStore, *, analyze: AnalysisCallable | None = None,
-                 ui_agent_action: UIAgentAction | None = None):
+                 ui_agent_action: UIAgentAction | None = None, listing_geocoder: ListingGeocoder | None = None):
         self._store = store
         self.ui_agent_action = ui_agent_action
         self._analyze = analyze
+        self._listing_geocoder = listing_geocoder or ListingGeocoder(None)
         self._tasks: dict[UUID, _Execution] = {}
         self._closing = False
 
@@ -57,7 +59,22 @@ class ApartmentSearchCoordinator:
         if payload_bytes > MAX_SAVE_BYTES:
             raise TaskConflictError("Final collection exceeds the 64 MiB save limit; coverage is incomplete",
                                     code="collection_too_large", task_id=task_id)
-        saved = await self._store.save_collection(user_id, task_id, request)
+        if request.kind == "data":
+            await self._store.prepare_collection(user_id, task_id, request)
+            enrichment = await self._listing_geocoder.enrich(request)
+            enrichment_bytes = len(json.dumps([entry.model_dump(mode="json") for entry in enrichment],
+                                              ensure_ascii=False, separators=(",", ":")).encode())
+            # Reuse the already measured raw payload instead of serializing screenshots again.
+            enriched_bytes = payload_bytes + enrichment_bytes + len(b'{"content":,"queue_geocoding":}')
+            if enriched_bytes > MAX_SAVE_BYTES:
+                raise TaskConflictError("Enriched collection exceeds the 64 MiB save limit",
+                                        code="collection_too_large", task_id=task_id)
+            counts = {status: sum(entry.geocoding_status == status for entry in enrichment)
+                      for status in {entry.geocoding_status for entry in enrichment}}
+            logger.info(json.dumps({"event": "apartment.collection_geocoded", "task_id": str(task_id), "statuses": counts}))
+            saved = await self._store.save_collection(user_id, task_id, request, queue_geocoding=enrichment)
+        else:
+            saved = await self._store.save_collection(user_id, task_id, request)
         if request.kind == "data" and self._analyze is not None and not self._closing:
             try:
                 await self.handle_extension_event(user_id, task_id, ExtensionEvent(status="done", stage="Collected data saved; analyzing"))

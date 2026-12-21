@@ -60,6 +60,7 @@ _SAMPLE_PAYLOAD = PayloadRecord(
 )
 
 _SAMPLE_EXTRACTED = ExtractedRequirements(
+    apartment_requirements=[],
     explicit_categories=[
         ExtractedCategory(
             category_id=0,

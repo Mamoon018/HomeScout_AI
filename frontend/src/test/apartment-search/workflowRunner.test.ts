@@ -4,6 +4,8 @@ import { executionStoreFixture } from './executionStoreFixture'
 import { queueLinks, workflowInput, type SaveAck } from '../../../../browser-extension/src/queueDiscovery'
 import type { UIAction } from '../../features/apartment-search/types/actionProtocol'
 import type { createTaskCreationClient } from '../../../../browser-extension/src/taskCreationClient'
+import { BackendTaskEndedError } from '../../../../browser-extension/src/taskDirective'
+import type { TaskDirective } from '@/features/apartment-search/types/task'
 
 vi.mock('../../../../browser-extension/src/listingCollection', () => ({ createListingCollection: vi.fn() }))
 const task_id = '22345678-1234-4234-8234-123456789012', key = '12345678-1234-4234-8234-123456789012'
@@ -20,7 +22,8 @@ async function fixture(stuck = false) {
   const api = { alarms: { create: vi.fn(), clear: vi.fn(async () => true), onAlarm: { addListener: vi.fn() } },
     storage: { session: { remove: vi.fn() } }, tabs: { remove: vi.fn(async () => {}) } } as unknown as typeof chrome
   const client = {
-    reportWorking: vi.fn(async () => 'continue' as const),
+    reportWorking: vi.fn(async (): Promise<'continue' | 'stop' | 'unavailable'> => 'continue'),
+    getTaskDirective: vi.fn((): TaskDirective => ({ directive: 'stop', state: 'stalled', updated_at: '2026-12-21T00:00:00.000001Z' })),
     reportStuck: vi.fn(async () => { events.push('stuck'); return { task_id, state: 'failed' } }),
     saveCollection: vi.fn(async (_id: string, _key: string, content: { kind: 'queue' | 'data'; listings?: { status: string }[] }) => {
       events.push(content.kind)
@@ -34,7 +37,6 @@ async function fixture(stuck = false) {
     return store.getListings(task_id)
   }) }
   vi.mocked(createListingCollection).mockReturnValue(collector)
-  let runner: ReturnType<typeof createWorkflowRunner>
   const transport = { stopped: new Set<string>(), deliver: vi.fn(async () => {
     const state = (await store.getWorkflow(task_id))!, current = (await store.getCapture(task_id))!
     const assessment = state.last_action ? { previous_ss_id: state.last_action.ss_id, status: stuck ? 'no_progress' as const : 'progress' as const, reason: 'Offline observation' } : null
@@ -48,7 +50,7 @@ async function fixture(stuck = false) {
     await store.updateDelivery(action, { action, execution: 'executed' })
   }) }
   const next = { nextTurn: vi.fn(async () => capture()) }, notify = vi.fn()
-  runner = createWorkflowRunner(api, store, client as unknown as ReturnType<typeof createTaskCreationClient>, next, transport, notify)
+  const runner: ReturnType<typeof createWorkflowRunner> = createWorkflowRunner(api, store, client as unknown as ReturnType<typeof createTaskCreationClient>, next, transport, notify)
   return { store, client, collector, runner, transport, next, events, notify }
 }
 beforeEach(() => { vi.spyOn(console, 'info').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {}) })
@@ -72,4 +74,46 @@ it('ends stuck through the lifecycle and performs no additional capture or colle
   expect(f.collector.collect).not.toHaveBeenCalled()
   expect(f.store.deleteTask).toHaveBeenCalledWith(task_id)
   expect(f.notify).toHaveBeenCalledWith(expect.anything(), 'Filter remained unchecked', true)
+})
+
+it.each(['stalled', 'cancelled', 'failed', 'completed'] as const)('cleans locally after backend %s without reporting stuck', async state => {
+  const f = await fixture()
+  f.client.reportWorking.mockResolvedValueOnce('stop')
+  f.client.getTaskDirective.mockReturnValue({ directive: 'stop', state, updated_at: '2026-12-21T00:00:00.000001Z' })
+  await f.runner.run(task_id)
+  expect(f.client.reportStuck).not.toHaveBeenCalled()
+  expect(f.transport.deliver).not.toHaveBeenCalled()
+  expect(f.next.nextTurn).not.toHaveBeenCalled()
+  expect(f.store.deleteTask).toHaveBeenCalledWith(task_id)
+  expect(f.notify).toHaveBeenCalledWith(expect.anything(), `Backend task ${state}`, true)
+})
+
+it('does not retry a terminal conflict when the backend ends during a local stuck report', async () => {
+  const f = await fixture(true)
+  f.client.reportStuck.mockRejectedValue(new BackendTaskEndedError())
+  await f.runner.run(task_id)
+  expect(f.client.reportStuck).toHaveBeenCalledTimes(1)
+  expect(f.store.deleteTask).toHaveBeenCalledWith(task_id)
+})
+
+it('still reports a genuine capture failure while the backend permits continuing', async () => {
+  const f = await fixture()
+  f.next.nextTurn.mockRejectedValue(new Error('CAPTURE_LAYOUT_UNSTABLE'))
+  await f.runner.run(task_id)
+  expect(f.client.reportStuck).toHaveBeenCalledWith(task_id, key, expect.objectContaining({ reason: 'CAPTURE_LAYOUT_UNSTABLE' }))
+  expect(f.store.deleteTask).toHaveBeenCalledWith(task_id)
+})
+
+it('retains the bounded retry for a transient stuck-report failure', async () => {
+  vi.useFakeTimers()
+  try {
+    const f = await fixture(true)
+    f.client.reportStuck.mockRejectedValueOnce(new Error('Temporary service failure'))
+    const work = f.runner.run(task_id)
+    await vi.waitFor(() => expect(f.client.reportStuck).toHaveBeenCalledTimes(1))
+    await vi.advanceTimersByTimeAsync(8000)
+    await work
+    expect(f.client.reportStuck).toHaveBeenCalledTimes(2)
+    expect(f.store.deleteTask).toHaveBeenCalledWith(task_id)
+  } finally { vi.useRealTimers() }
 })

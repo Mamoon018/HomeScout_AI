@@ -172,8 +172,40 @@ class AmbiguityFlag(BaseModel):
     )
 
 
+class ApartmentRequirement(BaseModel):
+    """One stated home requirement, grounded in the normalized extraction input."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: str = Field(
+        strict=True,
+        min_length=1,
+        description=(
+            "A concise faithful description of one stated apartment requirement; "
+            "preserve negations and conditions."
+        ),
+    )
+    source_quote: str = Field(
+        strict=True,
+        min_length=1,
+        description=(
+            "An exact supporting substring of the supplied normalized input, "
+            "preserving its wording."
+        ),
+    )
+    # Like category_id, this identity belongs to code rather than the provider.
+    id: int | None = Field(default=None, strict=True, ge=1)
+
+    @field_validator("description", "source_quote")
+    @classmethod
+    def reject_blank_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Requirement text must not be blank")
+        return value
+
+
 class ExtractedRequirements(BaseModel):
-    """The four separated buckets of one extraction pass."""
+    """Neighborhood, persona and apartment intent from one extraction pass."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -198,13 +230,19 @@ class ExtractedRequirements(BaseModel):
             "stated."
         )
     )
+    apartment_requirements: list[ApartmentRequirement] = Field(
+        description=(
+            "Physical apartment requirements, each with a description and exact source "
+            "quote. Empty list when none were stated."
+        )
+    )
 
 
 def extraction_json_schema() -> dict:
     """Strict provider schema derived from the wire model.
 
-    `category_id` is stamped in code after the call, so it is stripped before the schema
-    is closed. The extraction model returns categories in order and flags without ids.
+    Category and apartment identities are stamped in code after the call, so they are
+    stripped before the schema is closed. The provider returns ordered items without IDs.
     """
     schema = ExtractedRequirements.model_json_schema()
     _strip_programmatic_identity_fields(schema)
@@ -212,7 +250,7 @@ def extraction_json_schema() -> dict:
     return schema
 
 
-_PROGRAMMATIC_IDENTITY_FIELDS = frozenset({"category_id"})
+_PROGRAMMATIC_IDENTITY_FIELDS = frozenset({"category_id", "id"})
 
 
 def _strip_programmatic_identity_fields(node: Any) -> None:

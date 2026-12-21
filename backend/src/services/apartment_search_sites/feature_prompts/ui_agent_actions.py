@@ -104,6 +104,27 @@ While WORKFLOW_STATE.phase is filtering and results are visible:
    Do not invent preferences, silently relax requirements or alter unspecified filters.
 6. Skip controls already set correctly. Confirm Apply/See results when needed.
    Verify applied chips, input values and the updated results page after applying.
+   Maintain FILTER_LEDGER using filter_updates on every turn with new evidence.
+   Use one stable requirement name per requested filter. Mark verified only when
+   the committed state is visible (applied chip/toolbar label, persisted value after
+   Apply/reopening, or an equivalent result-state observation). Typing, opening a
+   dropdown, closing a modal and an executed receipt do not alone prove application.
+   Do not restart the filter sequence after visiting all controls. Skip verified
+   requirements unless CURRENT evidence shows they were reset or are incorrect.
+   Skip not_found requirements after the complete inspection policy below; blocked
+   actions remain blocked, not not_found. Continue with pending requirements or the
+   existing bounded recovery policy. An empty ledger is not a request to reset filters.
+   Never use ledger/history element IDs as current targets. For adjacent Size/Rent
+   dropdowns, match the current input's name, units and parent panel in ELEMENT_MAP;
+   do not choose a toolbar toggle or a containing panel as a substitute for its input.
+   ELEMENT_MAP.data.controls contains live value properties and panel context;
+   prefer these over stale value attributes in simplified markup. Do not inspect
+   or apply a numerical size limit when none was requested. Do not click Apply
+   solely to reconfirm an already verified filter with no pending edits.
+   Dates: read the observed format/placeholder; for editable date text fields type
+   the complete date in that format, then commit with Tab and verify retention.
+   Use indexed calendar controls only when direct editing is unavailable; never
+   assume a day number belongs to the desired month or that a highlighted day is saved.
 7. If a requested control remains undiscovered after inspecting the full relevant
    panel, results-page toolbar and relevant sidebars/dropdowns, classify that requirement
    as "not found" and leave it unapplied, then continue with the other requirements.
@@ -245,6 +266,7 @@ Output ONLY one JSON object. Include every field; unused parameters must be null
   "task_id": "<current task_id>",
   "ss_id": "<current ss_id>",
   "action": "<type | click | select | press | scroll | navigate | back | filters_ready | queue_listings | queue_complete | pause | stop_stuck>",
+  "filter_updates": [],
   "target_ss_id": null,
   "element_id": null,
   "text": null,
@@ -346,6 +368,7 @@ Never emit the obsolete collection_ready command.
 
 # Fully populated schema examples; illustrative IDs must never replace observed input IDs.
 _EXAMPLE_BASE = {
+    "filter_updates": [],
     "type": "action", "task_id": "11111111-1111-4111-8111-111111111111",
     "ss_id": "33333333-3333-4333-8333-333333333333",
     "target_ss_id": None,

@@ -132,8 +132,12 @@ describe('a run that asks a question', () => {
     expect(screen.getByText('relocating to Munich in February')).toBeInTheDocument()
     expect(screen.getByText('Needs one answer from you')).toBeInTheDocument()
     expect(screen.getByRole('form', { name: 'Clarification questions' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Apartment Outlook' })).not.toBeInTheDocument()
 
     await answerTheQuestion()
+    expect(await screen.findByRole('region', { name: 'Apartment Outlook' }, SLOW)).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Not sure yet' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('form', { name: 'Clarification questions' })).not.toBeInTheDocument()
     const categories = await screen.findByRole('list', { name: 'Categories' }, SLOW)
     expect(within(categories).getByText('Transit station')).toBeInTheDocument()
     expect(screen.getByRole('heading', PLAN_HEADING)).toBeInTheDocument()
@@ -215,7 +219,7 @@ describe('a run that needs no question', () => {
     expect(
       await screen.findByText("You didn't say anything about yourself, so I'm not assuming anything.", {}, SLOW),
     ).toBeInTheDocument()
-    expect(screen.getByText('Everything you wrote was clear.')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Not sure yet' })).not.toBeInTheDocument()
     expect(screen.getByText("I didn't find a place or feature in your brief.")).toBeInTheDocument()
     expect(screen.getByText(/There are no places to look for yet/)).toBeInTheDocument()
   })
@@ -362,16 +366,17 @@ describe('coming back to a run after a refresh', () => {
 
     expect(await screen.findByRole('list', { name: 'Categories' })).toBeInTheDocument()
     // No answers are held after a refresh, so the plan says what the flagged phrase became.
-    const unsure = screen.getByRole('region', { name: 'Not sure yet' })
-    expect(within(unsure).getByText('Balcony')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Not sure yet' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'What you asked for' })).getByText('Balcony')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
   })
 
-  it('offers Proximity Analysis only once the plan is final', async () => {
+  it('offers apartment search once the plan is final and keeps proximity hidden', async () => {
     api({ [`GET /${RUN_ID}`]: () => ok(BODY.finished) })
     renderHome()
-    const next = await screen.findByRole('link', { name: "Let's get Proximity Analysis" })
-    expect(next).toHaveAttribute('href', '/proximity_info')
+    expect(await screen.findByRole('button', { name: 'Start Apartment Search' })).toBeDisabled()
+    expect(screen.queryByRole('link', { name: /Proximity Analysis/ })).toBeNull()
+    expect(screen.getByText("Let's get Proximity Analysis")).toHaveAttribute('href', '/proximity_info')
   })
 
   it('does not offer Proximity Analysis while the run waits for answers', async () => {
@@ -529,4 +534,80 @@ describe('the address names the run on screen', () => {
     release(ok({ ...BODY.finished, run_id: NEXT }, 201))
     await waitFor(() => expect(where()).toHaveTextContent(`/home?run=${NEXT}`), SLOW)
   })
+})
+
+
+it('keeps Apartment Outlook between the breakdown and plan after a saved run folds', async () => {
+  api({ [`GET /${RUN_ID}`]: () => ok(BODY.finished) })
+  renderHome(`/home?run=${RUN_ID}`)
+  const outlook = await screen.findByRole('region', { name: 'Apartment Outlook' }, SLOW)
+  expect(within(outlook).getByText('Two bedrooms')).toBeInTheDocument()
+  const planHeading = await screen.findByRole('heading', PLAN_HEADING, SLOW)
+  expect(outlook.compareDocumentPosition(planHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  await screen.findByRole('button', { name: 'Show breakdown' }, SLOW)
+  expect(outlook).toBeVisible()
+  expect(within(outlook).getByRole('radio', { name: 'Apartments.com' })).not.toBeChecked()
+  fireEvent.click(screen.getByRole('button', { name: 'Show breakdown' }))
+  expect(within(outlook).getByText('Two bedrooms')).toBeVisible()
+})
+
+
+it('keeps Outlook hidden until every question is answered and includes missing flags', async () => {
+  const paused = {
+    ...BODY.paused,
+    user_requirements_structured: { ...BODY.paused.user_requirements_structured, ambiguity_flags: [] },
+    questions: [BODY.paused.questions[0], { ...BODY.paused.questions[0], category_id: 8, category: 'building with an elevator' }],
+  }
+  api({ 'POST /': () => ok(paused, 201), [`POST ${ANSWERS_PATH}`]: () => ok(BODY.finished) })
+  renderHome()
+  sendBrief()
+  const unsure = await screen.findByRole('region', { name: 'Not sure yet' }, SLOW)
+  expect(within(unsure).getByText('2')).toBeInTheDocument()
+  expect(within(unsure).getByText(/building with an elevator/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('radio', { name: 'a private balcony or loggia' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+  expect(screen.queryByRole('region', { name: 'Apartment Outlook' })).not.toBeInTheDocument()
+  expect(screen.getByRole('region', { name: 'Not sure yet' })).toBeVisible()
+  fireEvent.click(screen.getByRole('radio', { name: 'a private balcony or loggia' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+  expect(await screen.findByRole('region', { name: 'Apartment Outlook' }, SLOW)).toBeVisible()
+  expect(screen.queryByRole('region', { name: 'Not sure yet' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('form', { name: 'Clarification questions' })).not.toBeInTheDocument()
+})
+
+
+it.each(['restored', 'submitted'])('starts over from a %s run and stays clear after remount', async (mode) => {
+  const nextId = '3f2b8c1e-0000-4000-8000-0000000000cc'
+  let posts = 0
+  const { calls } = api({
+    [`GET /${RUN_ID}`]: () => ok(BODY.finished),
+    'POST /': () => ok({ ...BODY.finished, run_id: ++posts > (mode === 'submitted' ? 1 : 0) ? nextId : RUN_ID }, 201),
+  })
+  const page = renderHome(mode === 'restored' ? `/home?run=${RUN_ID}` : '/home')
+  if (mode === 'submitted') sendBrief()
+  const reset = await screen.findByRole('link', { name: 'Start Over' }, SLOW)
+  typeBrief(LONG_BRIEF)
+  window.sessionStorage.setItem('homescout.r2.run', '{"runId":"old-r2"}')
+  window.sessionStorage.setItem('homescout.r3.run', '{"runId":"old-r3"}')
+  window.sessionStorage.setItem('unrelated-session', 'preserve')
+  const before = calls.length
+  fireEvent.click(reset)
+  await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/home$/))
+  expect(screen.getByRole('textbox', { name: TEXTAREA_NAME })).toHaveValue('')
+  expect(screen.getByRole('textbox', { name: TEXTAREA_NAME })).toHaveFocus()
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+  expect(screen.queryByRole('region', { name: 'Apartment Outlook' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('list', { name: 'Categories' })).not.toBeInTheDocument()
+  for (const key of ['homescout.r1.runId', 'homescout.r2.run', 'homescout.r3.run']) {
+    expect(window.sessionStorage.getItem(key)).toBeNull()
+  }
+  expect(window.sessionStorage.getItem('unrelated-session')).toBe('preserve')
+  expect(calls).toHaveLength(before)
+  page.unmount()
+  renderHome('/home')
+  expect(screen.getByRole('textbox', { name: TEXTAREA_NAME })).toHaveValue('')
+  expect(calls).toHaveLength(before)
+  sendBrief(`${LONG_BRIEF} new requirements`)
+  await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(`/home?run=${nextId}`), SLOW)
+  expect(await screen.findByRole('region', { name: 'Apartment Outlook' }, SLOW)).toBeVisible()
 })

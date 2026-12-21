@@ -1,6 +1,7 @@
 import type {
   CategoryMetricPlan,
   ExtractionOutput,
+  ApartmentRequirement,
 } from '@/features/r1-interpretation/types/r1'
 import type { ClarificationQuestion } from '@/features/search-progress/types/clarification'
 
@@ -16,6 +17,7 @@ export type RunWire = {
   run_id?: string
   status?: string
   user_requirements_structured?: {
+    apartment_requirements?: ApartmentRequirement[]
     explicit_categories?: {
       name: string
       category_id?: number

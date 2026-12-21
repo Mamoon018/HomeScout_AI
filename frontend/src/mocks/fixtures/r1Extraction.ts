@@ -2,6 +2,12 @@ import type { ExtractionOutput } from '@/features/r1-interpretation/types/r1'
 
 /** A real extraction output, as the model-facing shape (nulls kept). Test fixture. */
 export const EXTRACTION: ExtractionOutput = {
+  apartment_requirements: [
+    { id: 1, description: 'Two bedrooms', source_quote: 'two bedroom' },
+    { id: 2, description: 'At least 65 square meters', source_quote: 'at least 65 square meters' },
+    { id: 3, description: 'Fitted kitchen', source_quote: 'fitted kitchen' },
+    { id: 4, description: 'Building with an elevator', source_quote: 'building with an elevator' },
+  ],
   persona_facts: [
     'relocating to Munich in February',
     'relocating with partner',

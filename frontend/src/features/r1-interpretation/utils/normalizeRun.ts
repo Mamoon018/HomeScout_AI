@@ -53,6 +53,7 @@ function normalizeExtraction(
   raw: NonNullable<RunWire['user_requirements_structured']>,
 ): ExtractionOutput {
   return {
+    apartment_requirements: raw.apartment_requirements ?? [],
     persona_facts: raw.persona_facts ?? [],
     ambiguity_flags: (raw.ambiguity_flags ?? []).map(
       (flag): AmbiguityFlag => ({

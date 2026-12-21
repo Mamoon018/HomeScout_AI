@@ -142,6 +142,8 @@ const server = createServer({ cert: await readFile(resolve(root, 'backend/certs/
     <a id="listing1" href="${wg ? '/wg-zimmer-in-Berlin.8.0.1.0.html?asset_id=14393093&pu=123' : '/first-apartment/abc1234/?unit=1'}"><img width="32" height="32" alt="First apartment photo">First apartment</a>
     <a id="listing2" href="${wg ? '/wg-zimmer-in-Berlin.14393094.html' : '/second-apartment/def5678/?unit=2'}"><h2 style="display:inline">Second apartment</h2></a>
     ${wg ? '<a href="/wg-zimmer-in-Berlin.8.0.1.1.html">Next results page</a><a href="https://www.apartments.com/sponsored/abc1234/">Sponsored other site</a>' : ''}
+    <div id="rentFilter"><input id="maximum" aria-label="Maximum rent" type="number" value="0" onchange="if(event.isTrusted)window.committedRent=this.value">
+    <button id="applyRent" onclick="document.querySelector('#appliedRent').textContent=window.committedRent||'0';document.querySelector('#rentFilter').hidden=true">Apply rent</button></div><output id="appliedRent">0</output>
     <div id="scroller" role="region" tabindex="0" aria-label="Scrollable container"><div style="height:900px">Container content</div></div><div id="spacer"></div>`)
 })
 await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen))
@@ -194,6 +196,10 @@ try {
   await capture()
   await send({ action: 'type', element_id: elementId('query'), text: 'New York under $2500' })
   assert.equal(await page.locator('#query').inputValue(), 'New York under $2500')
+  await capture(); await send({ action: 'type', element_id: elementId('maximum'), text: '900' })
+  await capture(); await send({ action: 'click', element_id: elementId('applyRent') })
+  assert.equal(await page.locator('#appliedRent').textContent(), '900', 'Packaged extension must commit the filter through a trusted change event')
+  results.push({ action: 'filter_effect_verified', applied: '900' })
   await capture(); await send({ action: 'type', element_id: elementId('query'), text: '' })
   assert.equal(await page.locator('#query').inputValue(), '')
   await capture(); const click = { action: 'click', element_id: elementId('go') }; await send(click); await send(click)

@@ -18,7 +18,7 @@ from src.schemas.apartment_search_sites import (
     AnalysisHandoff, AnalysisOutcome, ExtensionEvent, ExtensionUpdate,
     StartTaskRequest, TaskReference, TaskResults, TaskStatus,
 )
-from src.schemas.apartment_collection import CollectionSave, SaveAcknowledgement, StuckReport
+from src.schemas.apartment_collection import CollectionSave, DataSave, QueueGeocoding, SaveAcknowledgement, StuckReport
 
 logger = logging.getLogger(APARTMENT_SEARCH_LOGGER_NAME)
 TASK_TABLE = "apartment_search_tasks"
@@ -68,6 +68,7 @@ class ApartmentTaskStore:
                 "queue_not_saved": (TaskConflictError, "The queue has not been saved"),
                 "coverage_mismatch": (TaskConflictError, "Outcomes must account for the complete saved queue"),
                 "data_conflict": (TaskConflictError, "Collected data conflicts with the saved outcome"),
+                "invalid_geocoding": (TaskConflictError, "Queue geocoding is invalid or incomplete"),
             }
             error_class, message = errors.get(code, (TaskStoreError, "Task storage is unavailable"))
             raise error_class(message, code=code, task_id=resource)
@@ -86,9 +87,18 @@ class ApartmentTaskStore:
                                        "analysis_token": (payload or {}).get("analysis_token"), **discarded}))
         return body
 
-    async def save_collection(self, user_id: UUID, task_id: UUID, request: CollectionSave) -> SaveAcknowledgement:
+    async def prepare_collection(self, user_id: UUID, task_id: UUID, request: DataSave) -> None:
+        """Short transaction checks owner/state/coverage before any paid external work."""
+        await self._call("prepare", user_id, task_id, {"content": request.model_dump(mode="json")},
+                         rpc_name="apartment_collection_operation")
+
+    async def save_collection(self, user_id: UUID, task_id: UUID, request: CollectionSave, *,
+                              queue_geocoding: list[QueueGeocoding] | None = None) -> SaveAcknowledgement:
+        payload = {"content": request.model_dump(mode="json")}
+        if queue_geocoding is not None:
+            payload["queue_geocoding"] = [entry.model_dump(mode="json") for entry in queue_geocoding]
         body = await self._call("save", user_id, task_id,
-                                {"content": request.model_dump(mode="json")},
+                                payload,
                                 rpc_name="apartment_collection_operation")
         result = self._parse(SaveAcknowledgement, body["value"])
         if result.task_id != task_id or result.kind != request.kind:

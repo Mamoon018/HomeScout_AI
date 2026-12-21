@@ -77,6 +77,15 @@ preserving listing artifacts, URLs, task states and timestamps. Each task still 
 immutable saved queue; data must account for exactly that queue's URLs. Backend and extension
 must be upgraded together; reload the rebuilt extension before starting another search.
 
+Then apply `20261221000000_extend_collecting_stall_window.sql` to increase collecting
+inactivity from 120 to 300 seconds. Status/latest reads still evaluate the timeout;
+waiting and analysis limits are unchanged. This forward migration preserves task data
+and function permissions. It is not applied automatically by the app or test suite.
+The standalone offline check
+`python tests/services/apartment_search_sites/check_stall_migration.py` uses an existing
+`postgres:13` Docker image in a disposable container with networking disabled. It verifies
+actual SQL boundaries, terminal immutability, permissions and safe reapplication.
+
 Each decision assesses its preceding action as progress/no_progress/uncertain. The extension
 persists that assessment and counts it once. Two consecutive no-progress assessments or three
 unresolved observations require `stop_stuck`; temporary `pause` remains nonterminal. Stuck

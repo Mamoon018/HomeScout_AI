@@ -552,6 +552,18 @@ class UserRequirementsInterpretation:
 
         try:
             extracted = _stamp_category_identities(extracted)
+            apartment_items = []
+            for index, item in enumerate(extracted.apartment_requirements, start=1):
+                if "id" in item.model_fields_set:
+                    raise ExtractionValidationError(
+                        "Apartment IDs must be assigned by the backend"
+                    )
+                if item.source_quote not in payload.normalized_text:
+                    raise ExtractionValidationError(
+                        "Apartment source_quote must occur in the normalized input"
+                    )
+                apartment_items.append(item.model_copy(update={"id": index}))
+            extracted = extracted.model_copy(update={"apartment_requirements": apartment_items})
         except ExtractionValidationError:
             logger.info(
                 json.dumps(
@@ -560,7 +572,7 @@ class UserRequirementsInterpretation:
                         "timestamp": _timestamp(),
                         "provider": answered_by,
                         "verdict": "rejected",
-                        "reason": "category_identity",
+                        "reason": "extraction_identity_or_grounding",
                     }
                 )
             )
@@ -2133,12 +2145,17 @@ def _bucket_counts(extracted: ExtractedRequirements) -> dict[str, int]:
         "explicit_categories": len(extracted.explicit_categories),
         "ambiguity_flags": len(extracted.ambiguity_flags),
         "persona_facts": len(extracted.persona_facts),
+        "apartment_requirements": len(extracted.apartment_requirements),
     }
 
 
 def _render_extracted(extracted: ExtractedRequirements) -> str:
     """The Mechanism 1 output as JSON, the user content of the Operation 1 call."""
-    return json.dumps(extracted.model_dump(), indent=2, ensure_ascii=False)
+    return json.dumps(
+        extracted.model_dump(include={"explicit_categories", "ambiguity_flags", "persona_facts"}),
+        indent=2,
+        ensure_ascii=False,
+    )
 
 
 def _render_pairs(pairs: list[tuple[AmbiguityFlag, UserResponse]]) -> str:

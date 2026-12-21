@@ -14,7 +14,15 @@ export type ExplicitCategory = {
   characteristics: string[]
 }
 
+export type ApartmentRequirement = {
+  id: number
+  description: string
+  /** Supporting wording from the normalized brief supplied to extraction. */
+  source_quote: string
+}
+
 export type ExtractionOutput = {
+  apartment_requirements: ApartmentRequirement[]
   persona_facts: string[]
   ambiguity_flags: AmbiguityFlag[]
   explicit_categories: ExplicitCategory[]

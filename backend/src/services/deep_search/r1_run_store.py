@@ -92,7 +92,16 @@ def load_step_output(step_id: R1StepId, data: dict) -> Any:
     found = data.get("schema_version") if isinstance(data, dict) else None
     if found != STEP_SCHEMA_VERSION:
         raise StateVersionMismatchError(found, STEP_SCHEMA_VERSION)
-    return _STEP_ADAPTERS[step_id].validate_python(data["data"])
+    payload = data["data"]
+    # Version 1 predates apartment intent. Only this known, additive legacy shape gets
+    # an empty bucket; fresh provider responses still require it. Never rewrite a row.
+    if (
+        step_id == "extraction"
+        and isinstance(payload, dict)
+        and "apartment_requirements" not in payload
+    ):
+        payload = {**payload, "apartment_requirements": []}
+    return _STEP_ADAPTERS[step_id].validate_python(payload)
 
 
 def dump_state(state: RequirementInterpretationState) -> dict:

@@ -5,6 +5,7 @@ import type { createTaskCreationClient } from './taskCreationClient'
 import { createListingCollection } from './listingCollection'
 import { finishDiscovery, recordAssessment, WORKFLOW_LIMITS, type WorkflowState } from './queueDiscovery'
 import { RECORD_PREFIX, log } from './initiationLedger'
+import { BackendTaskEndedError } from './taskDirective'
 
 type Client = ReturnType<typeof createTaskCreationClient>
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -13,11 +14,19 @@ export function createWorkflowRunner(api: typeof chrome, store: ExecutionStore, 
   notify: (input: ExecutionInput, reason: string, failed: boolean) => void) {
   const live = new Map<string, Promise<void>>()
   const eligibility = new Map<string, { until: number; result: Promise<boolean> }>()
+  const backendEnded = new Map<string, string>()
+  function rememberBackendStop(taskId: string) {
+    const directive = client.getTaskDirective?.(taskId)
+    backendEnded.set(taskId, directive?.state ?? 'ended')
+  }
   async function bounded<T>(operation: () => Promise<T>, input: ExecutionInput, operationName: string): Promise<T> {
     let error: unknown
     for (let attempt = 0; attempt < 3; attempt++) {
       log('workflow_delivery_attempt', input.key, { task_id: input.task_id, operation: operationName, attempt: attempt + 1 })
-      try { return await operation() } catch (failure) { error = failure }
+      try { return await operation() } catch (failure) {
+        if (failure instanceof BackendTaskEndedError) throw failure
+        error = failure
+      }
       log('workflow_delivery_unconfirmed', input.key, { task_id: input.task_id, operation: operationName, attempt: attempt + 1,
         retry_in_ms: attempt < 2 ? [8000, 16000][attempt] : null }, 'warn')
       if (attempt < 2) await sleep([8000, 16000][attempt])
@@ -25,24 +34,36 @@ export function createWorkflowRunner(api: typeof chrome, store: ExecutionStore, 
     throw error
   }
   async function stop(input: ExecutionInput, reason: string) {
-    log('workflow_stopping', input.key, { task_id: input.task_id, reason: reason.slice(0, 100) }, 'warn')
+    const backendState = backendEnded.get(input.task_id)
+    if (backendState) reason = `Backend task ${backendState}`
+    log('workflow_stopping', input.key, { task_id: input.task_id, reason: reason.slice(0, 100), backend_state: backendState ?? null, report_stuck: !backendState }, 'warn')
     transport.stopped.add(input.task_id)
     const state = await store.getWorkflow(input.task_id)
     const current = await store.getCapture(input.task_id)
     if (state) await store.updateWorkflow(input.task_id, item => ({ ...item, phase: 'stopped', stopped_reason: reason }))
-    try { await bounded(() => client.reportStuck(input.task_id, input.key, { ss_id: current?.ss_id ?? crypto.randomUUID(), phase: state?.phase === 'data_saved' || state?.phase === 'stopped' ? 'data_save' : state?.phase ?? 'filtering', reason: reason.slice(0, 500) }), input, 'report_stuck') }
-    catch { log('workflow_terminal_report_unconfirmed', input.key, { task_id: input.task_id }, 'error') }
+    if (!backendState) {
+      try { await bounded(() => client.reportStuck(input.task_id, input.key, { ss_id: current?.ss_id ?? crypto.randomUUID(), phase: state?.phase === 'data_saved' || state?.phase === 'stopped' ? 'data_save' : state?.phase ?? 'filtering', reason: reason.slice(0, 500) }), input, 'report_stuck') }
+      catch (error) {
+        if (error instanceof BackendTaskEndedError) log('workflow_backend_already_ended', input.key, { task_id: input.task_id })
+        else log('workflow_terminal_report_unconfirmed', input.key, { task_id: input.task_id }, 'error')
+      }
+    }
     if (state) await Promise.all(state.worker_tabs.map(tab => api.tabs.remove(tab.tab_id).catch(() => {})))
     await api.storage.session.remove(RECORD_PREFIX + input.key)
     await store.deleteTask(input.task_id)
     await Promise.all([api.alarms.clear(`workflow:${input.task_id}`), api.alarms.clear(`ui-action:${input.task_id}`), api.alarms.clear(`target-site:${input.task_id}`)])
+    eligibility.delete(input.task_id)
+    backendEnded.delete(input.task_id)
     notify(input, reason, true)
   }
   const collector = createListingCollection(api, store, async id => {
     const cached = eligibility.get(id)
     if (cached && cached.until > Date.now()) return cached.result
     const input = await store.getInput(id)
-    const result = input ? client.reportWorking(id, input.key, 'Collecting listing text and screenshots').then(value => value === 'continue') : Promise.resolve(false)
+    const result = input ? client.reportWorking(id, input.key, 'Collecting listing text and screenshots').then(value => {
+      if (value === 'stop') rememberBackendStop(id)
+      return value === 'continue'
+    }) : Promise.resolve(false)
     eligibility.set(id, { until: Date.now() + 1000, result })
     return result
   })
@@ -76,7 +97,9 @@ export function createWorkflowRunner(api: typeof chrome, store: ExecutionStore, 
           if (state.phase === 'stopped') { await stop(input, state.stopped_reason ?? 'TASK_STOPPED'); return }
           if (state.phase === 'data_saved') { await store.releaseListings(taskId); return }
           if (state.turns >= WORKFLOW_LIMITS.turns) throw new Error('TURN_LIMIT_REACHED: discovery is incomplete')
-          if (await client.reportWorking(taskId, input.key, state.phase === 'filtering' ? 'Applying and verifying search filters' : 'Discovering and saving listing links') !== 'continue') throw new Error('Task is unavailable or has ended')
+          const directive = await client.reportWorking(taskId, input.key, state.phase === 'filtering' ? 'Applying and verifying search filters' : 'Discovering and saving listing links')
+          if (directive === 'stop') { rememberBackendStop(taskId); await stop(input, 'Backend task ended'); return }
+          if (directive !== 'continue') throw new Error('Task progress could not be confirmed')
           if (state.phase === 'queue_save') {
             if (!state.completion) throw new Error('COMPLETION_EVIDENCE_MISSING')
             const body = { kind: 'queue' as const, entries: state.entries, ...state.completion }
